@@ -106,8 +106,8 @@
     } else if (F.state === 'none') {
       html = `<div class="banner">${icon('save')}<span>I tuoi dati sono salvati solo in questo browser. Collega un file di backup (per esempio in OneDrive) e non li perderai mai.</span><button class="btn sm pri" type="button" data-act="linkFile">Collega un file</button>${later}</div>`;
     } else if (F.state === 'unsupported' && (!lastExp || Date.now() - new Date(lastExp) > 30 * 864e5)) {
-      // telefono: niente salvataggio su file, ricorda di esportare ogni tanto
-      html = `<div class="banner">${icon('save')}<span>${lastExp ? `L'ultimo backup è del <b>${esc(Fmt.date(lastExp))}</b>.` : 'Non hai ancora esportato un backup.'} Salvane uno su Drive o OneDrive: se il telefono si rompe o cancelli i dati del browser non perdi niente.</span><button class="btn sm pri" type="button" data-act="exportJson">Esporta backup</button>${later}</div>`;
+      // telefono, o app aperta come file dal computer: niente salvataggio su file, ricorda di esportare ogni tanto
+      html = `<div class="banner">${icon('save')}<span>${lastExp ? `L'ultimo backup è del <b>${esc(Fmt.date(lastExp))}</b>.` : 'Non hai ancora esportato un backup.'} Salvane uno su Drive o OneDrive: se il dispositivo si rompe o cancelli i dati del browser non perdi niente.</span><button class="btn sm pri" type="button" data-act="exportJson">Esporta backup</button>${later}</div>`;
     }
     const b = $('#banner');
     if (b.innerHTML !== html) b.innerHTML = html;
@@ -340,7 +340,7 @@
 
     // impostazioni
     linkFile: async () => {
-      try { await DB.File.link(); await Store.flush(); toast(`Salvo tutto in ${DB.File.name}`); } catch (e) { if (e.name !== 'AbortError') toast('Non è stato possibile collegare il file'); }
+      try { await DB.File.link(); await Store.flush(); toast(`Salvo tutto in ${DB.File.name}`); } catch (e) { if (e.name !== 'AbortError') { console.warn(e); toast(`Non è stato possibile collegare il file (${e.name || 'errore'}). Intanto usa Esporta backup.`); } }
       renderBanner(); renderSideFoot(); render({ keepScroll: true });
     },
     unlinkFile: async () => { await DB.File.unlink(); toast('File scollegato'); renderBanner(); renderSideFoot(); render({ keepScroll: true }); },

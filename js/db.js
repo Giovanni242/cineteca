@@ -60,7 +60,8 @@ const DB = (() => {
 
   /* ---------- file di salvataggio automatico */
   const File = {
-    supported: typeof window.showSaveFilePicker === 'function',
+    // aperta come file (file://) Chrome non riesce a memorizzare il file collegato («Failed to write blobs»)
+    supported: typeof window.showSaveFilePicker === 'function' && location.protocol !== 'file:',
     handle: null,
     state: 'none', // none | ok | perm | error | unsupported
     name: '',
@@ -71,7 +72,8 @@ const DB = (() => {
         this.handle = await get('fileHandle');
         if (!this.handle) { this.state = 'none'; return; }
         this.name = this.handle.name;
-        const p = await this.handle.queryPermission({ mode: 'readwrite' });
+        // se il browser non risponde, non bloccare l'avvio: si riattiva con un clic
+        const p = await Promise.race([this.handle.queryPermission({ mode: 'readwrite' }), new Promise(r => setTimeout(() => r('prompt'), 2500))]);
         this.state = p === 'granted' ? 'ok' : 'perm';
       } catch (e) { this.state = 'none'; }
     },

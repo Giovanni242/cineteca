@@ -602,7 +602,9 @@ V.settings = () => {
           ? `<p>Su Android: apri il menu di Chrome (⋮) e scegli <b>Installa app</b> o <b>Aggiungi a schermata Home</b>.</p>`
           : `<p>Per installarla sul telefono la Cineteca deve essere online (per esempio su GitHub Pages): da un file sul computer non si può installare.</p>`;
   const fileBox = {
-    unsupported: `<p>Su questo dispositivo il salvataggio automatico su file non è disponibile (funziona con Chrome o Edge sul computer). Esporta un backup ogni tanto e conservalo in OneDrive o Google Drive.</p>`,
+    unsupported: location.protocol === 'file:'
+      ? `<p>Aperta come file dal computer, la Cineteca non può salvarsi da sola su un file: Chrome non lo permette. Funziona invece dalla versione online, aperta con Chrome o Edge. Intanto esporta un backup ogni tanto e conservalo in OneDrive o Google Drive.</p>`
+      : `<p>Su questo dispositivo il salvataggio automatico su file non è disponibile (funziona con Chrome o Edge sul computer). Esporta un backup ogni tanto e conservalo in OneDrive o Google Drive.</p>`,
     none: `<p>Collega un file (per esempio nella cartella OneDrive) e la Cineteca lo aggiornerà da sola a ogni modifica. Così i tuoi dati sono al sicuro anche se pulisci il browser.</p><div class="big-acts"><button class="btn pri" type="button" data-act="linkFile">${icon('save')} Collega un file di salvataggio</button></div>`,
     ok: `<p><span class="tag">${icon('check')} Attivo</span> Salvo ogni modifica in <b>${esc(F.name)}</b>${F.lastWrite ? `, l'ultima volta alle ${pad(F.lastWrite.getHours())}:${pad(F.lastWrite.getMinutes())}` : ''}.</p><div class="big-acts"><button class="btn" type="button" data-act="linkFile">Scegli un altro file</button><button class="btn ghost" type="button" data-act="unlinkFile">Scollega</button></div>`,
     perm: `<p>Il salvataggio su <b>${esc(F.name)}</b> è in pausa: il browser chiede di nuovo il permesso dopo un riavvio.</p><div class="big-acts"><button class="btn pri" type="button" data-act="regrant">Riattiva il salvataggio</button><button class="btn ghost" type="button" data-act="unlinkFile">Scollega</button></div>`,
