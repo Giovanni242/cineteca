@@ -1,11 +1,12 @@
 'use strict';
 /* ============================================================
    API
-   - TMDB: database principale di film e serie, in italiano (serve una chiave gratuita)
+   - TMDB: database principale di film, serie e persone, in italiano (serve una chiave gratuita)
    - Cinemeta (IMDb): voto IMDb e riserva per i titoli che TMDB non ha; nessuna chiave
-   - TVmaze: solo per le serie non ancora collegate a TMDB (o se manca la chiave)
+   - TVmaze: episodi delle serie per cui è più completo di TMDB (o se manca la chiave)
    Identificativi usati negli indirizzi dell'app:
-     tmdb-123 = TMDB · tt0123456 = IMDb · 12345 = TVmaze (serie vecchie)
+     tmdb-123 = TMDB · tmdbtv-123 = film che TMDB elenca come serie (miniserie TV)
+     tt0123456 = IMDb · 12345 = TVmaze (serie vecchie)
    ============================================================ */
 const API = (() => {
   const TMDB = 'https://api.themoviedb.org/3';
@@ -15,6 +16,23 @@ const API = (() => {
   const posterUrl = (id, size = 'medium') => `https://images.metahub.space/poster/${size}/${id}/img`;
   const backdropUrl = (id, size = 'medium') => `https://images.metahub.space/background/${size}/${id}/img`;
   const timg = (path, size) => path ? TIMG + size + path : null;
+  /** immagine da un percorso di TMDB ('/abc.jpg') o da un indirizzo completo */
+  const img = (p, size = 'w185') => !p ? null : /^https?:/.test(p) ? p : TIMG + size + p;
+  const META_V = 2;
+/** generi sempre in italiano, qualunque sia la fonte (TMDB, Cinemeta, TVmaze) */
+const GENRES_IT = {
+  'televisione film': 'Film TV', 'TV Movie': 'Film TV', Action: 'Azione', Adventure: 'Avventura', Animation: 'Animazione', Comedy: 'Commedia',
+  Documentary: 'Documentario', Drama: 'Dramma', Family: 'Famiglia', History: 'Storia', Music: 'Musica', Mystery: 'Mistero',
+  'Sci-Fi': 'Fantascienza', 'Science-Fiction': 'Fantascienza', 'Science Fiction': 'Fantascienza', War: 'Guerra', Biography: 'Biografico',
+  Sports: 'Sport', Children: 'Bambini', Kids: 'Bambini', Supernatural: 'Soprannaturale', Espionage: 'Spionaggio', Legal: 'Legale',
+  Medical: 'Medico', Food: 'Cucina', Travel: 'Viaggi', Nature: 'Natura', Adult: 'Adulti', 'Action & Adventure': 'Azione e avventura',
+  'Sci-Fi & Fantasy': 'Fantascienza e fantasy', 'War & Politics': 'Guerra e politica', News: 'Notizie', Talk: 'Talk show',
+  'Talk-Show': 'Talk show', 'Game-Show': 'Quiz', 'Reality-TV': 'Reality', 'Film-Noir': 'Noir',
+};
+const genresIt = list => [...new Set((list || []).map(g => {
+  const n = GENRES_IT[g] || String(g || '').trim();
+  return n && n[0].toUpperCase() + n.slice(1);
+}).filter(Boolean))]; // versione dei dati: con la 2 arrivano cast con le foto, saga, temi, case di produzione
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const yearOf = d => d ? parseInt(String(d).slice(0, 4)) || null : null;
 
@@ -82,11 +100,33 @@ const API = (() => {
     return { movie: d?.movie_results?.[0] || null, tv: d?.tv_results?.[0] || null };
   }
 
+  /* ---------- persone nei titoli: [id, nome, ruolo, foto] (per le serie anche il numero di episodi) */
+  const JOBS = { Director: 'Regia', Screenplay: 'Sceneggiatura', Writer: 'Sceneggiatura', Story: 'Soggetto', Novel: 'Romanzo', 'Original Music Composer': 'Musiche', 'Director of Photography': 'Fotografia', Creator: 'Ideazione' };
+  const castOf = (list, n = 15) => (list || []).slice(0, n).map(c => {
+    const r = [c.id, c.name, c.character || c.roles?.[0]?.character || '', c.profile_path || ''];
+    if (c.total_episode_count) r.push(c.total_episode_count);
+    return r;
+  });
+  function crewOf(list, n = 8) {
+    const out = [], seen = new Set();
+    for (const c of list || []) {
+      const j = JOBS[c.job];
+      if (!j || seen.has(c.id + j)) continue;
+      seen.add(c.id + j);
+      out.push([c.id, c.name, j, c.profile_path || '']);
+    }
+    const rank = j => ['Ideazione', 'Regia'].includes(j) ? 0 : 1;
+    return out.sort((a, b) => rank(a[2]) - rank(b[2])).slice(0, n);
+  }
+  function trailerOf(d) {
+    const vids = (d.videos?.results || []).filter(v => v.site === 'YouTube');
+    const tr = vids.find(v => v.type === 'Trailer' && v.iso_639_1 === 'it') || vids.find(v => v.type === 'Trailer') || vids.find(v => v.type === 'Teaser');
+    return tr ? tr.key : null;
+  }
+
   /* ---------- film */
   function normMovie(d) {
     const crew = d.credits?.crew || [];
-    const vids = (d.videos?.results || []).filter(v => v.site === 'YouTube');
-    const tr = vids.find(v => v.type === 'Trailer' && v.iso_639_1 === 'it') || vids.find(v => v.type === 'Trailer') || vids.find(v => v.type === 'Teaser');
     const itRel = (d.release_dates?.results || []).find(r => r.iso_3166_1 === 'IT');
     const itDate = itRel ? itRel.release_dates.map(x => x.release_date).filter(Boolean).sort()[0] : null;
     const imdb = d.imdb_id || d.external_ids?.imdb_id || null;
@@ -98,29 +138,71 @@ const API = (() => {
       poster: timg(d.poster_path, 'w342'),
       background: timg(d.backdrop_path, 'w1280'),
       logo: null,
-      genres: (d.genres || []).map(g => g.name),
+      genres: genresIt((d.genres || []).map(g => g.name)),
       runtime: d.runtime || null,
       director: crew.filter(c => c.job === 'Director').map(c => c.name),
-      cast: (d.credits?.cast || []).slice(0, 8).map(c => c.name),
+      cast: (d.credits?.cast || []).slice(0, 12).map(c => c.name),
       plot: d.overview || '',
       tmdbRating: d.vote_count ? Math.round(d.vote_average * 10) / 10 : null,
       country: (d.production_countries || []).map(c => nameOf(REGIONS, c.iso_3166_1)).join(', '),
-      trailer: tr ? tr.key : null,
+      trailer: trailerOf(d),
       released: (itDate || d.release_date || '').slice(0, 10) || null,
+      people: { cast: castOf(d.credits?.cast), crew: crewOf(crew) },
+      coll: d.belongs_to_collection ? { id: d.belongs_to_collection.id, name: d.belongs_to_collection.name, poster: d.belongs_to_collection.poster_path || '', bg: d.belongs_to_collection.backdrop_path || '' } : null,
+      studios: (d.production_companies || []).slice(0, 3).map(c => c.name),
+      kw: (d.keywords?.keywords || []).map(k => k.id),
+      orig: d.original_title || '', lang: d.original_language || '',
+      metaV: META_V,
     };
   }
   /** scheda completa da TMDB; con rating:true aggiunge il voto IMDb (da Cinemeta) */
   async function movieTmdb(id, { rating = true } = {}) {
-    const d = await tmdb(`/movie/${id}`, { append_to_response: 'credits,videos,external_ids,release_dates', include_video_language: 'it,en,null' });
+    const d = await tmdb(`/movie/${id}`, { append_to_response: 'credits,videos,external_ids,release_dates,keywords', include_video_language: 'it,en,null' });
     if (!d) return null;
     const m = normMovie(d);
     if (!m.plot) m.plot = (await tmdb(`/movie/${id}`, { language: 'en-US' }).catch(() => null))?.overview || '';
     if (rating && m.imdb) m.imdbRating = await imdbRating(m.imdb, m).catch(() => null);
     return m;
   }
+  /** film che TMDB elenca come serie (miniserie e film TV in due puntate): scheda da film */
+  async function movieTv(id, { rating = true } = {}) {
+    const d = await tmdb(`/tv/${id}`, { append_to_response: 'credits,aggregate_credits,external_ids,videos,keywords', include_video_language: 'it,en,null' });
+    if (!d) return null;
+    if (!d.overview) d.overview = (await tmdb(`/tv/${id}`, { language: 'en-US' }).catch(() => null))?.overview || '';
+    const imdb = d.external_ids?.imdb_id || null;
+    const title = d.name || d.original_name;
+    const per = (d.episode_run_time || [])[0] || d.last_episode_to_air?.runtime || null;
+    const crew = [
+      ...(d.created_by || []).map(c => ({ ...c, job: 'Creator' })),
+      ...(d.credits?.crew || []),
+      ...(d.aggregate_credits?.crew || []).flatMap(c => (c.jobs || []).map(j => ({ ...c, job: j.job }))),
+    ];
+    const people = { cast: castOf(d.aggregate_credits?.cast?.length ? d.aggregate_credits.cast : d.credits?.cast).map(c => c.slice(0, 4)), crew: crewOf(crew) };
+    const m = {
+      id: imdb || 'tmdbtv-' + d.id, imdb, tmdb: d.id, tmdbTv: true, db: 'tmdb',
+      title, aka: d.original_name && d.original_name !== title ? [d.original_name] : [],
+      year: yearOf(d.first_air_date),
+      poster: timg(d.poster_path, 'w342'), background: timg(d.backdrop_path, 'w1280'), logo: null,
+      genres: genresIt((d.genres || []).map(g => g.name)),
+      runtime: per ? per * (d.number_of_episodes || 1) : null,
+      director: people.crew.filter(c => c[2] === 'Regia').map(c => c[1]),
+      cast: people.cast.slice(0, 12).map(c => c[1]),
+      plot: d.overview || '',
+      tmdbRating: d.vote_count ? Math.round(d.vote_average * 10) / 10 : null,
+      country: (d.origin_country || []).map(c => nameOf(REGIONS, c)).join(', '),
+      trailer: trailerOf(d),
+      released: d.first_air_date || null,
+      people, studios: (d.production_companies || []).slice(0, 3).map(c => c.name),
+      kw: (d.keywords?.results || []).map(k => k.id),
+      orig: d.original_name || '', lang: d.original_language || '',
+      metaV: META_V,
+    };
+    if (rating && imdb) m.imdbRating = await imdbRating(imdb, m, 'series').catch(() => null);
+    return m;
+  }
   /** voto IMDb; null se Cinemeta descrive un film diverso */
-  async function imdbRating(imdb, ref) {
-    const d = await getJson(`${CM}/meta/movie/${imdb}.json`);
+  async function imdbRating(imdb, ref, type = 'movie') {
+    const d = await getJson(`${CM}/meta/${type}/${imdb}.json`);
     const m = d?.meta;
     if (!m) return null;
     if (ref && !sameWork(ref, { title: m.name, year: parseInt(m.releaseInfo || m.year) || null })) return null;
@@ -137,7 +219,7 @@ const API = (() => {
       poster: posterUrl(imdb),
       background: m.background ? backdropUrl(imdb) : null,
       logo: m.logo || null,
-      genres: m.genres || m.genre || [],
+      genres: genresIt(m.genres || m.genre),
       runtime: parseInt(m.runtime) || null,
       director: m.director || [],
       cast: (m.cast || []).slice(0, 8),
@@ -153,8 +235,14 @@ const API = (() => {
     id = String(id);
     const t = /^tmdb-(\d+)$/.exec(id);
     if (t) return movieTmdb(+t[1]);
+    const tv = /^tmdbtv-(\d+)$/.exec(id);
+    if (tv) return movieTv(+tv[1]);
     if (/^tt\d+$/.test(id)) {
-      if (key) { const f = await find(id, 'imdb_id'); if (f.movie) return movieTmdb(f.movie.id); }
+      if (key) {
+        const f = await find(id, 'imdb_id');
+        if (f.movie) return movieTmdb(f.movie.id);
+        if (f.tv) return movieTv(f.tv.id);
+      }
       return movieCinemeta(id);
     }
     return null;
@@ -166,7 +254,8 @@ const API = (() => {
   }
   async function searchMovies(q) {
     if (!key) return searchMoviesImdb(q);
-    const d = await tmdb('/search/movie', { query: q, include_adult: 'false' });
+    let d;
+    try { d = await tmdb('/search/movie', { query: q, include_adult: 'false' }); } catch (e) { if (e.nokey) return searchMoviesImdb(q); throw e; }
     return (d?.results || []).map(r => ({
       id: 'tmdb-' + r.id, tmdb: r.id, db: 'tmdb', title: r.title || r.original_title,
       orig: r.original_title && r.original_title !== r.title ? r.original_title : '',
@@ -176,8 +265,11 @@ const API = (() => {
   /** abbina a TMDB un film della libreria: col codice IMDb, altrimenti per titolo e anno */
   async function matchMovie(m) {
     let id = null;
-    if (m.imdb) id = (await find(m.imdb, 'imdb_id')).movie?.id || m.tmdb || null;
-    else if (m.tmdb) id = m.tmdb;
+    if (m.imdb) {
+      const f = await find(m.imdb, 'imdb_id');
+      id = f.movie?.id || m.tmdb || null;
+      if (!id && f.tv) return movieTv(f.tv.id, { rating: false }); // per TMDB è una miniserie
+    } else if (m.tmdb) id = m.tmdb;
     else {
       for (const q of [m.title, ...(m.aka || [])].filter(Boolean).slice(0, 3)) {
         const d = await tmdb('/search/movie', { query: q });
@@ -205,7 +297,7 @@ const API = (() => {
       year: yearOf(d.first_air_date),
       poster: timg(d.poster_path, 'w342'), posterHi: timg(d.poster_path, 'w780'),
       background: timg(d.backdrop_path, 'w1280'),
-      genres: (d.genres || []).map(g => g.name),
+      genres: genresIt((d.genres || []).map(g => g.name)),
       status,
       network: (d.networks || [])[0]?.name || '',
       country: nameOf(REGIONS, (d.origin_country || [])[0]),
@@ -215,11 +307,17 @@ const API = (() => {
       rating: d.vote_count ? Math.round(d.vote_average * 10) / 10 : null,
       premiered: d.first_air_date || null,
       ended: status === 'Ended' ? (d.last_air_date || null) : null,
+      people: {
+        cast: castOf(d.aggregate_credits?.cast?.length ? d.aggregate_credits.cast : d.credits?.cast),
+        crew: crewOf((d.created_by || []).map(c => ({ ...c, job: 'Creator' })), 4),
+      },
+      kw: (d.keywords?.results || []).map(k => k.id),
+      metaV: META_V,
     };
   }
   /** scheda completa + episodi (le stagioni a gruppi di 20 per richiesta; gli speciali restano fuori) */
   async function tvTmdb(id) {
-    const d = await tmdb(`/tv/${id}`, { append_to_response: 'external_ids' });
+    const d = await tmdb(`/tv/${id}`, { append_to_response: 'external_ids,aggregate_credits,keywords' });
     if (!d) return null;
     if (!d.overview) d.overview = (await tmdb(`/tv/${id}`, { language: 'en-US' }).catch(() => null))?.overview || '';
     const show = normTv(d);
@@ -258,7 +356,7 @@ const API = (() => {
         year: parseInt(m.releaseInfo || m.year) || null,
         poster: posterUrl(imdb), posterHi: posterUrl(imdb, 'large'),
         background: m.background ? backdropUrl(imdb) : null,
-        genres: m.genres || m.genre || [], status, network: '', country: m.country || '', language: '',
+        genres: genresIt(m.genres || m.genre), status, network: '', country: m.country || '', language: '',
         runtime, summary: m.description || '', rating: parseFloat(m.imdbRating) || null,
         premiered: (m.released || '').slice(0, 10) || null, ended: null,
       },
@@ -273,7 +371,8 @@ const API = (() => {
   }
   async function searchShows(q) {
     if (!key) return searchShowsTvmaze(q);
-    const d = await tmdb('/search/tv', { query: q });
+    let d;
+    try { d = await tmdb('/search/tv', { query: q }); } catch (e) { if (e.nokey) return searchShowsTvmaze(q); throw e; }
     return (d?.results || []).map(r => ({
       id: 'tmdb-' + r.id, tmdb: r.id, db: 'tmdb', title: r.name || r.original_name,
       orig: r.original_name && r.original_name !== r.name ? r.original_name : '',
@@ -339,7 +438,7 @@ const API = (() => {
     }));
   }
   async function showTvmaze(id) {
-    const s = await tm(`/shows/${id}?embed[]=episodes&embed[]=images`);
+    const s = await tm(`/shows/${id}?embed[]=episodes&embed[]=images&embed[]=cast`);
     if (!s) return null;
     const imgs = s._embedded?.images || [];
     const bg = imgs.find(i => i.type === 'background' && i.main) || imgs.find(i => i.type === 'background');
@@ -351,19 +450,108 @@ const API = (() => {
         title: s.name, aka: [], year: yearOf(s.premiered),
         poster: s.image?.medium || null, posterHi: s.image?.original || null,
         background: bg ? (bg.resolutions.medium?.url || bg.resolutions.original?.url) : null,
-        genres: s.genres || [], status: s.status, network: net.name || '', country: net.country?.name || '',
+        genres: genresIt(s.genres), status: s.status, network: net.name || '', country: net.country?.name || '',
         language: s.language || '', runtime: rt, summary: stripHtml(s.summary), rating: s.rating?.average || null,
         premiered: s.premiered || null, ended: s.ended || null,
+        people: { cast: (s._embedded?.cast || []).slice(0, 15).map(c => [null, c.person?.name || '', c.character?.name || '', c.person?.image?.medium || '']), crew: [] },
+        metaV: META_V,
       },
       episodes: (s._embedded?.episodes || []).filter(e => e.number != null)
         .map(e => [e.id, e.season, e.number, e.name || '', e.airdate || '', e.airstamp || '', e.runtime || rt || 0]),
     };
   }
 
+  /** episodi da TVmaze (più completo per questa serie), titolo, immagini, trama e cast da TMDB */
+  async function showHybrid(tvmazeId, tmdbId) {
+    const t = await showTvmaze(tvmazeId);
+    if (!t || !tmdbId || !key) return t;
+    const d = await tmdb(`/tv/${tmdbId}`, { append_to_response: 'external_ids,aggregate_credits,keywords' }).catch(() => null);
+    if (!d) return t;
+    if (!d.overview) d.overview = (await tmdb(`/tv/${tmdbId}`, { language: 'en-US' }).catch(() => null))?.overview || '';
+    const show = normTv(d);
+    for (const k of ['status', 'premiered', 'ended', 'runtime', 'tvdb', 'imdb']) show[k] = t.show[k] ?? show[k];
+    show.id = t.show.id; show.db = 'tvmaze';
+    return { show, episodes: t.episodes };
+  }
+
+  /* ---------- dove guardarlo (in Italia, dati JustWatch) e titoli consigliati */
+  const PROV = [['flatrate', 'In abbonamento'], ['free', 'Gratis'], ['ads', 'Gratis con pubblicità'], ['rent', 'Noleggio o acquisto'], ['buy', 'Noleggio o acquisto']];
+  async function extras(kind, id) { // kind: movie | tv
+    const [p, r] = await Promise.all([
+      tmdb(`/${kind}/${id}/watch/providers`).catch(() => null),
+      tmdb(`/${kind}/${id}/recommendations`).catch(() => null),
+    ]);
+    if (!p && !r) throw new Error('offline');
+    const it = p?.results?.IT;
+    const groups = [], seen = new Set();
+    for (const [k, label] of PROV) {
+      const list = (it?.[k] || []).sort((a, b) => a.display_priority - b.display_priority)
+        .filter(x => !seen.has(x.provider_id)).map(x => { seen.add(x.provider_id); return { id: x.provider_id, name: x.provider_name, logo: x.logo_path }; });
+      if (!list.length) continue;
+      const g = groups.find(x => x[0] === label);
+      if (g) g[1].push(...list); else groups.push([label, list]);
+    }
+    const recs = (r?.results || []).filter(x => x.poster_path).slice(0, 18).map(x => ({
+      id: 'tmdb-' + x.id, tmdb: x.id, db: 'tmdb',
+      title: kind === 'movie' ? x.title || x.original_title : x.name || x.original_name,
+      year: yearOf(kind === 'movie' ? x.release_date : x.first_air_date), poster: timg(x.poster_path, 'w342'),
+    }));
+    return { link: it?.link || null, providers: groups, recs };
+  }
+
+  /* ---------- persone */
+  const SKIP_TV = [10767, 10763]; // talk show e notiziari: apparizioni come ospite
+  async function searchPeople(q) {
+    const d = await tmdb('/search/person', { query: q });
+    return (d?.results || []).map(r => ({
+      id: r.id, name: r.name, profile: r.profile_path || '', dept: r.known_for_department || '', gender: r.gender || 0,
+      known: (r.known_for || []).map(k => k.title || k.name).filter(Boolean).slice(0, 3), pop: r.popularity || 0,
+    }));
+  }
+  async function person(id) {
+    const d = await tmdb(`/person/${id}`, { append_to_response: 'combined_credits' });
+    if (!d) return null;
+    let bio = d.biography || '';
+    if (!bio) bio = (await tmdb(`/person/${id}`, { language: 'en-US' }).catch(() => null))?.biography || '';
+    const credits = [];
+    const base = c => ({
+      media: c.media_type, id: c.id, title: c.title || c.name || c.original_title || c.original_name || '',
+      date: c.release_date || c.first_air_date || '', poster: c.poster_path || '',
+      votes: c.vote_count || 0, pop: c.popularity || 0,
+    });
+    for (const c of d.combined_credits?.cast || []) {
+      if (c.media_type === 'tv' && ((c.genre_ids || []).some(g => SKIP_TV.includes(g)) || /^(self|himself|herself|sé stess|se stess)/i.test(c.character || ''))) continue;
+      credits.push({ ...base(c), kind: 'cast', role: c.character || '', eps: c.episode_count || 0 });
+    }
+    for (const c of d.combined_credits?.crew || []) {
+      const job = JOBS[c.job] || (c.job === 'Producer' ? 'Produzione' : null);
+      if (!job) continue;
+      credits.push({ ...base(c), kind: 'crew', role: job, eps: c.episode_count || 0 });
+    }
+    return {
+      id: d.id, name: d.name, profile: d.profile_path || '', bio,
+      birthday: d.birthday || null, deathday: d.deathday || null, place: d.place_of_birth || '',
+      dept: d.known_for_department || '', gender: d.gender || 0, imdb: d.imdb_id || null, credits,
+    };
+  }
+  /** una saga: tutti i film, in ordine di uscita */
+  async function collection(id) {
+    const d = await tmdb(`/collection/${id}`);
+    if (!d) return null;
+    let ov = d.overview || '';
+    if (!ov) ov = (await tmdb(`/collection/${id}`, { language: 'en-US' }).catch(() => null))?.overview || '';
+    return {
+      id: d.id, name: d.name, overview: ov, poster: d.poster_path || '', bg: d.backdrop_path || '',
+      parts: (d.parts || []).sort((a, b) => (a.release_date || '9999').localeCompare(b.release_date || '9999'))
+        .map(x => ({ id: x.id, title: x.title || x.original_title, year: yearOf(x.release_date), date: x.release_date || '', poster: x.poster_path || '' })),
+    };
+  }
+
   return {
-    hasKey, getKey, setKey, testKey,
+    hasKey, getKey, setKey, testKey, img, META_V, genresIt,
     searchMovies, searchMoviesImdb, movieById, matchMovie,
-    searchShows, searchShowsImdb, showById, matchShow,
+    searchShows, searchShowsImdb, showById, showHybrid, matchShow,
+    extras, searchPeople, person, collection,
     posterUrl, backdropUrl,
   };
 })();

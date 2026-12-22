@@ -7,16 +7,17 @@
     { r: 'home', l: 'Home', i: 'home' },
     { r: 'film', l: 'Film', i: 'film' },
     { r: 'serie', l: 'Serie', i: 'tv' },
-    { r: 'calendario', l: 'Calendario', i: 'cal' },
     { r: 'liste', l: 'Liste', i: 'list' },
+    { r: 'calendario', l: 'Calendario', i: 'cal' },
     { r: 'stats', l: 'Statistiche', i: 'chart' },
     { r: 'impostazioni', l: 'Impostazioni', i: 'gear' },
   ];
-  const TABS = ['home', 'film', 'serie', 'calendario', 'altro'];
-  const PARENT = { lista: 'liste', altro: 'altro' };
+  const TABS = ['home', 'film', 'serie', 'liste', 'altro'];
+  const PARENT = { lista: 'liste', raccolta: 'liste', raccolte: 'liste', altro: 'altro' };
 
   /* ---------------------------------------------------------- router */
   let renderSeq = 0, currentRoute = '', pendingRender = false;
+  let booted = false; // niente disegni prima che i dati siano caricati
 
   function parseHash() {
     const [name, ...rest] = (location.hash.slice(1) || 'home').split('/');
@@ -24,25 +25,37 @@
   }
 
   async function render({ keepScroll = false } = {}) {
+    if (!booted) return;
     const { name, arg } = parseHash();
     let fn;
     if (name === 'film' && arg) fn = () => V.movie(arg);
     else if (name === 'serie' && arg) fn = () => V.show(arg);
     else if (name === 'lista' && arg) fn = () => V.list(arg);
+    else if (name === 'persona' && arg) fn = () => V.person(arg);
+    else if (name === 'raccolte' && arg) fn = () => V.groups(arg);
+    else if (name === 'raccolta' && arg) { const [kind, ...k] = arg.split('/'); fn = () => V.group(kind, k.join('/')); }
     else fn = { home: V.home, film: V.movies, serie: V.shows, calendario: V.calendar, stats: V.stats, liste: V.lists, impostazioni: V.settings, altro: V.more }[name] || V.home;
     const seq = ++renderSeq;
     const y = window.scrollY;
     const route = location.hash;
     let html = fn();
     if (html instanceof Promise) {
-      if (!keepScroll) $('#view').innerHTML = '<div class="boot"><div class="boot-logo"></div><p>Carico…</p></div>';
+      // se la pagina arriva dalla rete, dopo un attimo mostro che sta caricando
+      const slow = keepScroll ? null : setTimeout(() => { if (seq === renderSeq) $('#view').innerHTML = '<div class="boot"><div class="boot-logo"></div><p>Carico…</p></div>'; }, 140);
       html = await html;
+      clearTimeout(slow);
       if (seq !== renderSeq) return;
     }
-    $('#view').innerHTML = html;
     const same = keepScroll || route === currentRoute;
+    const swap = () => {
+      $('#view').innerHTML = html;
+      window.scrollTo(0, same ? y : 0);
+      runLazy($('#view'));
+    };
+    // cambio di pagina morbido (dove il browser lo sa fare)
+    if (!same && document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(swap);
+    else swap();
     currentRoute = route;
-    window.scrollTo(0, same ? y : 0);
     updateNav(PARENT[name] || name);
     pendingRender = false;
   }
@@ -53,6 +66,17 @@
     if (a && $('#view').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { pendingRender = true; return; }
     requestAnimationFrame(() => render({ keepScroll: true }));
   };
+  /* aggiornamenti in sottofondo: ridisegno quando hai smesso di scorrere la pagina */
+  let soonT = null, lastScroll = 0;
+  window.addEventListener('scroll', () => { lastScroll = Date.now(); }, { passive: true });
+  const rerenderSoon = () => {
+    clearTimeout(soonT);
+    soonT = setTimeout(function tick() {
+      if (Date.now() - lastScroll < 900 || $('#dlg').classList.contains('open')) { soonT = setTimeout(tick, 900); return; }
+      rerender();
+    }, 1200);
+  };
+  window.App = { rerender: rerenderSoon };
 
   function renderNav() {
     $('#nav').innerHTML = NAV.map(n => `<a href="#${n.r}" data-r="${n.r}">${icon(n.i)}<span>${n.l}</span><span class="count" data-c="${n.r}"></span></a>`).join('');
@@ -64,7 +88,7 @@
     $('.add-btn .i-plus').replaceWith(document.createRange().createContextualFragment(icon('plus')));
   }
   function updateNav(name) {
-    const tabName = ['stats', 'liste', 'impostazioni'].includes(name) ? 'altro' : name;
+    const tabName = ['stats', 'calendario', 'impostazioni'].includes(name) ? 'altro' : name;
     $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === name));
     $$('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.r === tabName));
     const ms = Store.movies(), today = todayStr(), wk = addDays(today, 7);
@@ -72,7 +96,6 @@
       film: ms.filter(m => m.status === 'watched').length,
       serie: Store.shows().filter(s => Store.info(s).state === 'watching').length,
       calendario: Store.shows().filter(s => !s.archived).reduce((a, s) => a + Store.info(s).upcoming.filter(e => e[4] && e[4] <= wk).length, 0) || '',
-      liste: Store.lists().length || '',
     };
     $$('#nav .count').forEach(c => { c.textContent = counts[c.dataset.c] !== undefined ? Fmt.num(counts[c.dataset.c]) || '' : ''; });
   }
@@ -89,25 +112,17 @@
     $('#sideFoot').innerHTML = html;
   }
   let linkProg = null; // { done, total } mentre collego la libreria a TMDB
+  /* striscia in alto: solo per le cose importanti (il promemoria del backup sta nella home) */
   function renderBanner() {
-    const F = DB.File;
-    let dismissed = false, lastExp = null;
-    try { dismissed = +localStorage.getItem('cineteca.bannerOff') > Date.now(); lastExp = localStorage.getItem('cineteca.lastExport'); } catch (e) { /* */ }
-    const empty = !Store.movies().length && !Store.shows().length;
-    const later = '<button class="btn sm ghost" type="button" data-act="bannerOff">Più tardi</button>';
+    const F = DB.File, ss = Store.saveState;
     let html = '';
-    if (linkProg) {
+    if (ss.error) {
+      html = `<div class="banner warn">${icon('save')}<span><b>Non riesco a salvare le modifiche</b> (${esc(ss.error)}). Fai subito un backup per non perderle.</span><button class="btn sm pri" type="button" data-act="exportJson">Fai il backup</button></div>`;
+    } else if (linkProg) {
       const pct = linkProg.total ? Math.round(linkProg.done / linkProg.total * 100) : 0;
-      html = `<div class="banner">${icon('refresh')}<span>Collego la tua libreria a TMDB per avere titoli, trame ed episodi in italiano… <b>${linkProg.done} di ${linkProg.total}</b> (${pct}%)</span></div>`;
+      html = `<div class="banner"><span class="spin"></span><span>Preparo la tua Cineteca con titoli, trame ed episodi in italiano… <b>${pct}%</b></span></div>`;
     } else if (F.state === 'perm') {
-      html = `<div class="banner">${icon('save')}<span>Il salvataggio automatico su <b>${esc(F.name)}</b> è in pausa finché non lo riattivi.</span><button class="btn sm pri" type="button" data-act="regrant">Riattiva</button></div>`;
-    } else if (empty || dismissed) {
-      html = '';
-    } else if (F.state === 'none') {
-      html = `<div class="banner">${icon('save')}<span>I tuoi dati sono salvati solo in questo browser. Collega un file di backup (per esempio in OneDrive) e non li perderai mai.</span><button class="btn sm pri" type="button" data-act="linkFile">Collega un file</button>${later}</div>`;
-    } else if (F.state === 'unsupported' && (!lastExp || Date.now() - new Date(lastExp) > 30 * 864e5)) {
-      // telefono, o app aperta come file dal computer: niente salvataggio su file, ricorda di esportare ogni tanto
-      html = `<div class="banner">${icon('save')}<span>${lastExp ? `L'ultimo backup è del <b>${esc(Fmt.date(lastExp))}</b>.` : 'Non hai ancora esportato un backup.'} Salvane uno su Drive o OneDrive: se il dispositivo si rompe o cancelli i dati del browser non perdi niente.</span><button class="btn sm pri" type="button" data-act="exportJson">Esporta backup</button>${later}</div>`;
+      html = `<div class="banner">${icon('save')}<span>Il salvataggio automatico su <b>${esc(F.name)}</b> è in pausa.</span><button class="btn sm pri" type="button" data-act="regrant">Riattiva</button></div>`;
     }
     const b = $('#banner');
     if (b.innerHTML !== html) b.innerHTML = html;
@@ -128,9 +143,7 @@
     } catch (e) {
       if (e.nokey) toast('La chiave di TMDB non funziona: controllala in Impostazioni.');
     } finally { linkProg = null; renderBanner(); }
-    if (res && res.movies + res.shows > 0) {
-      toast(`Collegati a TMDB: ${Fmt.plural(res.movies, 'film', 'film')} e ${Fmt.plural(res.shows, 'serie', 'serie')}${res.missMovies + res.missShows ? ` (${res.missMovies + res.missShows} non trovati)` : ''}`);
-    }
+    if (res && res.total >= 5 && res.movies + res.shows > 0) toast('La tua Cineteca è pronta, con i dati in italiano');
     if (parseHash().name === 'impostazioni') render({ keepScroll: true });
     return res;
   }
@@ -155,6 +168,60 @@
             b.innerHTML = body();
           }
         };
+      },
+    });
+  }
+
+  async function addTitlesDialog(listId) {
+    const l = Store.lists().find(x => x.id === listId);
+    if (!l) return;
+    const rowHtml = (ref, it, sub, online) => {
+      const has = l.items.includes(ref);
+      return `<div class="sr-item">${poster(it)}<div class="t"><b>${esc(it.title)}</b><small>${esc(sub)}</small></div><div class="a">${has
+        ? `<button class="btn sm on" type="button" data-ref="${esc(ref)}">${icon('check')} Nella lista</button>`
+        : `<button class="btn sm pri" type="button" ${online ? `data-online="${esc(it.id)}"` : `data-ref="${esc(ref)}"`}>${icon('plus')} Aggiungi</button>`}</div></div>`;
+    };
+    await dialog({
+      title: `Aggiungi a «${l.name}»`, wide: true,
+      body: `<input class="field" id="atQ" type="search" style="width:100%" autocomplete="off" placeholder="Cerca un film o una serie…">
+        <div id="atRes" class="at-res"><p class="mut" style="font-size:14px">Cerca nella tua Cineteca${API.hasKey() ? ' e online: i film trovati online finiscono anche in «Da vedere»' : ''}.</p></div>`,
+      actions: [{ label: 'Fatto', value: true, primary: true }],
+      onOpen(box) {
+        const res = $('#atRes', box), q = $('#atQ', box);
+        let online = [];
+        const draw = () => {
+          const v = norm(q.value.trim());
+          if (v.length < 2) return;
+          const ms = Store.movies().filter(m => norm([m.title, ...m.aka].join(' ')).includes(v)).slice(0, 12);
+          const ss = Store.shows().filter(s => norm([s.title, ...(s.aka || [])].join(' ')).includes(v)).slice(0, 6);
+          const on = online.filter(r => !Store.movie(r.id)).slice(0, 8);
+          res.innerHTML = [...ss.map(s => rowHtml('s:' + s.id, s, 'Serie' + (s.year ? ` · ${s.year}` : ''))),
+            ...ms.map(m => rowHtml('m:' + m.id, m, (m.year || '') + (m.status === 'watched' ? ' · visto' : ' · da vedere'))),
+            ...on.map(r => rowHtml('', r, `Film${r.year ? ` · ${r.year}` : ''} · online`, true))].join('') || '<p class="mut" style="font-size:14px">Nessun titolo trovato.</p>';
+        };
+        const find = debounce(async () => {
+          const v = q.value.trim();
+          draw();
+          if (v.length < 2 || !API.hasKey()) return;
+          try { online = await API.searchMovies(v); } catch (e) { online = []; }
+          if (q.value.trim() === v) draw();
+        }, 300);
+        q.oninput = () => { online = []; find(); };
+        res.onclick = async e => {
+          const b = e.target.closest('button');
+          if (!b) return;
+          if (b.dataset.ref) { Store.toggleInList(listId, b.dataset.ref); draw(); return; }
+          if (b.dataset.online) {
+            b.disabled = true; b.innerHTML = '<span class="spin"></span>';
+            let data = null;
+            try { data = await API.movieById(b.dataset.online); } catch (err) { data = null; }
+            if (!data) { toast('Non riesco a scaricare il film: riprova.'); b.disabled = false; return; }
+            const m = Store.addMovie(data, 'watchlist');
+            if (m) Store.toggleInList(listId, 'm:' + m.id, true);
+            draw();
+          }
+        };
+        q.focus();
       },
     });
   }
@@ -234,6 +301,35 @@
     setView: el => { UIS.movies.view = el.dataset.v; saveUIS(); render({ keepScroll: true }); },
     clearFilters: () => { Object.assign(UIS.movies, { q: '', genre: '', decade: '' }); saveUIS(); render({ keepScroll: true }); },
     filterPerson: el => { Object.assign(UIS.movies, { tab: 'watched', q: el.dataset.name, genre: '', decade: '' }); saveUIS(); location.hash = '#film'; },
+    /* scheda di una persona trovata per nome (dati vecchi senza codice, o serie di TVmaze) */
+    openPerson: async el => {
+      const name = el.dataset.name;
+      if (!API.hasKey()) return A.filterPerson(el);
+      try {
+        const r = await API.searchPeople(name);
+        const best = r.find(x => titleKey(x.name) === titleKey(name)) || r[0];
+        if (best) location.hash = '#persona/' + best.id; else toast(`Non trovo la scheda di ${name}`);
+      } catch (e) { toast('Non riesco a cercare: controlla la connessione'); }
+    },
+    personFilter: el => { UIS.person = { f: el.dataset.v }; saveUIS(); render({ keepScroll: true }); },
+    bioMore: el => { const b = el.previousElementSibling; b.classList.toggle('clamp'); el.textContent = b.classList.contains('clamp') ? 'Leggi tutto' : 'Mostra meno'; },
+    filters: async () => {
+      await dialog({ title: 'Filtri e ordine', body: `<div class="form fsheet">${movieFilters()}<button class="btn ghost" type="button" data-act2="clear">Togli i filtri</button></div>`, actions: [{ label: 'Fatto', value: true, primary: true }],
+        onOpen(box) {
+          box.addEventListener('click', e => {
+            const b = e.target.closest('[data-act="setView"]');
+            if (b) { UIS.movies.view = b.dataset.v; saveUIS(); $$('[data-act="setView"]', box).forEach(x => x.classList.toggle('on', x === b)); $('#mlist').innerHTML = moviesList(); }
+            if (e.target.closest('[data-act2="clear"]')) { Object.assign(UIS.movies, { genre: '', decade: '', sort: 'date' }); saveUIS(); $('.fsheet', box).innerHTML = movieFilters() + '<button class="btn ghost" type="button" data-act2="clear">Togli i filtri</button>'; $('#mlist').innerHTML = moviesList(); }
+          });
+        } });
+      render({ keepScroll: true });
+    },
+    groupToList: el => { const refs = JSON.parse(el.dataset.refs || '[]'); location.hash = '#lista/' + encodeURIComponent(Store.createListWith(el.dataset.name, refs)); },
+    addTitles: el => addTitlesDialog(el.dataset.id),
+    restoreSnap: async el => {
+      if (!(await confirmBox('Ripristinare questa copia?', `La Cineteca tornerà com'era in quel momento (${el.dataset.n}). Prima faccio una copia di com'è adesso, così puoi sempre tornare indietro.`, { ok: 'Ripristina' }))) return;
+      try { await Store.restoreSnapshot(el.dataset.k); location.hash = '#home'; Store.refreshStale().catch(() => {}); } catch (e) { toast(e.message || 'Ripristino non riuscito'); }
+    },
     filterGenre: el => { Object.assign(UIS.movies, { tab: 'watched', q: '', genre: el.dataset.g, decade: '' }); saveUIS(); location.hash = '#film'; },
     surprise: () => {
       const wl = Store.movies().filter(m => m.status === 'watchlist');
@@ -345,8 +441,20 @@
     },
     unlinkFile: async () => { await DB.File.unlink(); toast('File scollegato'); renderBanner(); renderSideFoot(); render({ keepScroll: true }); },
     regrant: async () => { if (await DB.File.regrant()) { await Store.flush(); toast('Salvataggio su file riattivato'); } renderBanner(); renderSideFoot(); render({ keepScroll: true }); },
-    bannerOff: () => { try { localStorage.setItem('cineteca.bannerOff', Date.now() + 14 * 864e5); } catch (e) { /* */ } renderBanner(); },
-    exportJson: () => { download(`cineteca-backup-${todayStr()}.json`, Store.exportText(true)); try { localStorage.setItem('cineteca.lastExport', nowIso()); } catch (e) { /* */ } toast('Backup esportato'); renderBanner(); render({ keepScroll: true }); },
+    bannerOff: () => { try { localStorage.setItem('cineteca.bannerOff', Date.now() + 14 * 864e5); } catch (e) { /* */ } render({ keepScroll: true }); },
+    exportJson: async () => {
+      const name = `cineteca-backup-${todayStr()}.json`, text = Store.exportText(true);
+      const done = msg => { try { localStorage.setItem('cineteca.lastExport', nowIso()); } catch (e) { /* */ } toast(msg); renderBanner(); render({ keepScroll: true }); };
+      // sul telefono: si apre il menu Condividi, per salvarlo subito su Drive o mandarlo per mail
+      if (matchMedia('(pointer: coarse)').matches && navigator.canShare) {
+        const file = new File([text], name, { type: 'application/json' });
+        if (navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: 'Backup della Cineteca' }); done('Backup pronto'); return; } catch (e) { if (e.name === 'AbortError') return; }
+        }
+      }
+      download(name, text);
+      done('Backup salvato nella cartella Download');
+    },
     importJson: () => $('#importFile').click(),
     theme: el => { try { localStorage.setItem('cineteca.theme', el.dataset.v); } catch (e) { /* */ } applyTheme(); render({ keepScroll: true }); },
     manualMovie: async () => {
@@ -379,7 +487,7 @@
     },
     resetAll: async () => {
       const web = document.documentElement.dataset.build === 'web';
-      if (!(await confirmBox(web ? 'Cancellare tutti i dati?' : 'Ripristinare i dati iniziali?', web ? 'Film, serie e liste di questo dispositivo andranno persi (esporta prima un backup se ti servono).' : 'Tutte le modifiche fatte in questo browser andranno perse (esporta prima un backup se ti servono).', { ok: web ? 'Cancella tutto' : 'Ripristina', danger: true }))) return;
+      if (!(await confirmBox(web ? 'Cancellare tutti i dati?' : 'Ripristinare i dati iniziali?', `${web ? 'Film, serie e liste di questo dispositivo verranno cancellati.' : 'Tutte le modifiche fatte in questo browser verranno cancellate.'} Prima faccio una copia di sicurezza: se cambi idea la ritrovi in Impostazioni.`, { ok: web ? 'Cancella tutto' : 'Ripristina', danger: true }))) return;
       await Store.resetAll();
       location.hash = '#home';
       location.reload();
@@ -479,7 +587,7 @@
         if (empty || await confirmBox('Importare il backup?', `Il backup contiene ${L.movies?.length ?? 0} film e ${L.shows?.length ?? 0} serie e sostituirà i dati attuali.`, { ok: 'Importa' })) {
           await Store.importData(obj);
           location.hash = '#home';
-          runLink().then(() => Store.refreshStale({ force: false })).catch(() => {});
+          runLink().then(() => Store.upgradeMeta()).then(() => Store.refreshStale({ force: false })).catch(() => {});
         }
       } catch (err) { toast(err.message || 'File non valido'); }
       t.value = '';
@@ -538,9 +646,10 @@
       $('#view').innerHTML = `<div class="page">${emptyBox('Non riesco a caricare i dati', String(e.message || e))}</div>`;
       return;
     }
-    Store.on(() => { rerender(); renderBanner(); if (Search.isOpen() && Search.q) Search.render(); });
-    Store.onSave(renderSideFoot);
+    Store.on(bg => { if (bg) rerenderSoon(); else rerender(); renderBanner(); if (!bg && Search.isOpen() && Search.q) Search.render(); });
+    Store.onSave(() => { renderSideFoot(); renderBanner(); });
     window.addEventListener('hashchange', () => { sessionStorage.setItem('cineteca.nav', '1'); if (Search.isOpen() || Search.q) { Search.close(); Search.q = ''; $('#q').value = ''; } Tip.hide(); render(); });
+    booted = true;
     await render();
     renderBanner();
     renderSideFoot();
@@ -548,7 +657,10 @@
     // in sottofondo: le serie in onda (una volta al giorno), poi i dati dei film (una volta al mese);
     // prima, una volta sola, collega a TMDB i titoli che non lo sono ancora
     setTimeout(async () => {
+      await Store.dailySnapshot();
+      DB.pruneCache().catch(() => {});
       await runLink();
+      try { await Store.upgradeMeta(); } catch (e) { /* offline */ }
       try { await Store.refreshStale(); } catch (e) { /* offline */ }
       try { await Store.refreshMovies(); } catch (e) { /* offline */ }
     }, 1500);

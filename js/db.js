@@ -58,6 +58,27 @@ const DB = (() => {
   }
   async function clear() { await run('readwrite', s => s.clear()); }
 
+  /* ---------- risposte salvate (schede di attori, saghe, dove guardarlo…): in memoria e nel browser.
+     Fresche per ttl millisecondi; senza rete si usa l'ultima risposta salvata. */
+  const mem = new Map();
+  const peek = key => mem.get(key)?.v;
+  async function cached(key, ttl, fetcher) {
+    let hit = mem.get(key);
+    if (!hit) { try { hit = await get('c:' + key); } catch (e) { hit = null; } if (hit) mem.set(key, hit); }
+    if (hit && Date.now() - hit.at < ttl) return hit.v;
+    try {
+      const v = await fetcher();
+      if (v == null) return hit ? hit.v : null;
+      const rec = { at: Date.now(), v };
+      mem.set(key, rec);
+      set('c:' + key, rec).catch(() => {});
+      return v;
+    } catch (e) {
+      if (hit) return hit.v;
+      throw e;
+    }
+  }
+
   /* ---------- file di salvataggio automatico */
   const File = {
     // aperta come file (file://) Chrome non riesce a memorizzare il file collegato («Failed to write blobs»)
@@ -112,5 +133,22 @@ const DB = (() => {
     },
   };
 
-  return { open, get, set, del, keys, setMany, getPrefix, clear, File };
+  /** toglie le risposte salvate non usate da tempo, così l'archivio non cresce all'infinito */
+  async function pruneCache(days = 90) {
+    const db = await open(), limit = Date.now() - days * 864e5;
+    return new Promise(res => {
+      let n = 0;
+      const t = db.transaction(STORE, 'readwrite');
+      const r = t.objectStore(STORE).openCursor(IDBKeyRange.bound('c:', 'c:\uffff'));
+      r.onsuccess = () => {
+        const c = r.result;
+        if (!c) return;
+        if (!c.value?.at || c.value.at < limit) { c.delete(); n++; }
+        c.continue();
+      };
+      t.oncomplete = () => res(n);
+      t.onerror = t.onabort = () => res(n);
+    });
+  }
+  return { open, get, set, del, keys, setMany, getPrefix, clear, File, cached, peek, pruneCache };
 })();

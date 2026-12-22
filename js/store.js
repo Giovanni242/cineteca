@@ -9,20 +9,23 @@ const Store = (() => {
   let movieIdx = new Map(), showIdx = new Map();
   let movieAlt = new Map(), showAlt = new Map(); // tmdb-123 / tt0123456 -> elemento
   let infoCache = new Map();
+  let rev = 0; // cresce a ogni modifica (per i calcoli che si possono riusare)
   const undoStack = [];
   const subs = new Set(), saveSubs = new Set();
 
-  const MOVIE_META = ['imdb', 'tmdb', 'db', 'tmdbRating', 'title', 'year', 'poster', 'background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'country', 'trailer', 'released'];
-  const SHOW_META = ['tmdb', 'db', 'tvdb', 'imdb', 'title', 'year', 'poster', 'posterHi', 'background', 'genres', 'status', 'network', 'country', 'language', 'runtime', 'summary', 'rating', 'premiered', 'ended'];
+  const MOVIE_META = ['imdb', 'tmdb', 'tmdbTv', 'db', 'tmdbRating', 'title', 'year', 'poster', 'background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'country', 'trailer', 'released', 'people', 'coll', 'studios', 'kw', 'orig', 'lang', 'metaV'];
+  const SHOW_META = ['tmdb', 'db', 'tvdb', 'imdb', 'title', 'year', 'poster', 'posterHi', 'background', 'genres', 'status', 'network', 'country', 'language', 'runtime', 'summary', 'rating', 'premiered', 'ended', 'people', 'kw', 'metaV'];
 
   const on = fn => subs.add(fn);
   const onSave = fn => saveSubs.add(fn);
-  function emit() { infoCache = new Map(); subs.forEach(f => f()); }
+  /** avvisa la pagina; bg = aggiornamento in sottofondo (la pagina può aspettare un momento tranquillo) */
+  function emit(bg = false) { rev++; infoCache = new Map(); subs.forEach(f => f(bg)); }
+  const tmdbKey = m => (m.tmdbTv ? 'tmdbtv-' : 'tmdb-') + m.tmdb;
   function reindex() {
     movieIdx = new Map(lib.movies.map(m => [String(m.id), m]));
     showIdx = new Map(lib.shows.map(s => [String(s.id), s]));
     movieAlt = new Map(); showAlt = new Map();
-    for (const m of lib.movies) { if (m.tmdb) movieAlt.set('tmdb-' + m.tmdb, m); if (m.imdb && !movieAlt.has(m.imdb)) movieAlt.set(m.imdb, m); }
+    for (const m of lib.movies) { if (m.tmdb) movieAlt.set(tmdbKey(m), m); if (m.imdb && !movieAlt.has(m.imdb)) movieAlt.set(m.imdb, m); }
     for (const x of lib.shows) { if (x.tmdb) showAlt.set('tmdb-' + x.tmdb, x); if (x.imdb && !showAlt.has(x.imdb)) showAlt.set(x.imdb, x); }
   }
 
@@ -55,8 +58,8 @@ const Store = (() => {
   }
   function migrate() {
     lib.lists ||= [];
-    for (const m of lib.movies) { m.watched ||= []; m.aka ||= []; m.genres ||= []; m.director ||= []; m.cast ||= []; }
-    for (const s of lib.shows) { s.watched ||= {}; s.extra ||= []; s.genres ||= []; s.aka ||= []; }
+    for (const m of lib.movies) { m.watched ||= []; m.aka ||= []; m.genres = API.genresIt(m.genres); m.director ||= []; m.cast ||= []; }
+    for (const s of lib.shows) { s.watched ||= {}; s.extra ||= []; s.genres = API.genresIt(s.genres); s.aka ||= []; }
   }
 
   /* ---------------------------------------------------------- salvataggio */
@@ -82,11 +85,11 @@ const Store = (() => {
   const pending = () => saveT !== null;
 
   /** applica una modifica; con undo:true salva un'istantanea e propone "Annulla" */
-  function commit(label, fn, { undo = true, silent = false } = {}) {
+  function commit(label, fn, { undo = true, silent = false, bg = false } = {}) {
     const snap = undo ? JSON.stringify(lib) : null;
     const r = fn(lib);
     if (undo) { undoStack.push({ label, snap }); if (undoStack.length > 30) undoStack.shift(); }
-    reindex(); save(); emit();
+    reindex(); save(); emit(bg);
     if (label && !silent) toast(label, undo ? { action: 'Annulla', onAction: undoLast } : {});
     return r;
   }
@@ -105,7 +108,7 @@ const Store = (() => {
   const movie = id => movieIdx.get(String(id)) || movieAlt.get(String(id));
   const show = id => showIdx.get(String(id)) || showAlt.get(String(id));
   /** lo stesso titolo è già in libreria? (per id, codice TMDB o IMDb) */
-  const movieLike = d => movie(d.id) || (d.tmdb && movie('tmdb-' + d.tmdb)) || (d.imdb && movie(d.imdb));
+  const movieLike = d => movie(d.id) || (d.tmdb && movie(tmdbKey(d))) || (d.imdb && movie(d.imdb));
   const showLike = d => show(d.id) || (d.tmdb && show('tmdb-' + d.tmdb)) || (d.imdb && show(d.imdb));
   const eps = id => EPS[String(id)] || [];
   const lastView = m => m.watched.length ? m.watched[m.watched.length - 1] : null;
@@ -218,7 +221,7 @@ const Store = (() => {
      I dati dei film vengono riletti una volta al mese, pochi alla volta, e quando apri la scheda.
      Da TMDB arrivano titolo, trama e generi in italiano; senza chiave si usa Cinemeta (IMDb),
      ma solo se descrive davvero lo stesso film. */
-  const MOVIE_FRESH = ['background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'tmdbRating', 'country', 'trailer', 'released'];
+  const MOVIE_FRESH = ['background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'tmdbRating', 'country', 'trailer', 'released', 'people', 'coll', 'studios', 'kw', 'orig', 'lang', 'metaV'];
   const MONTH = 30 * 864e5;
   const has = v => v != null && v !== '' && (!Array.isArray(v) || v.length > 0);
   function applyMovieData(m, d) {
@@ -227,6 +230,7 @@ const Store = (() => {
     if (d.db === 'tmdb') {
       const old = m.title;
       m.tmdb = d.tmdb; m.db = 'tmdb';
+      if (d.tmdbTv) m.tmdbTv = true; else delete m.tmdbTv;
       if (d.title) m.title = d.title;
       if (d.poster) m.poster = d.poster;
       if (!m.imdb && d.imdb) m.imdb = d.imdb;
@@ -237,16 +241,39 @@ const Store = (() => {
       if (!m.watched.length && d.year) m.year = d.year; // un film non ancora visto può cambiare data d'uscita
     }
     for (const k of MOVIE_FRESH) if (has(d[k])) m[k] = d[k];
+    if (d.db === 'tmdb' && d.metaV && !d.coll) delete m.coll; // non fa parte di una saga
   }
   const movieStale = (m, ttl = MONTH) => !!(m.imdb || m.tmdb) && (!m.metaAt || Date.now() - new Date(m.metaAt) > ttl);
   async function fetchMeta(list) {
     const got = [];
     await Promise.all(list.map(async m => {
-      const id = m.db === 'tmdb' && API.hasKey() ? 'tmdb-' + m.tmdb : m.imdb || 'tmdb-' + m.tmdb;
+      const id = m.db === 'tmdb' && API.hasKey() ? tmdbKey(m) : m.imdb || 'tmdb-' + m.tmdb;
       try { got.push([m, await API.movieById(id)]); } catch (e) { /* offline o errore: riprovo la prossima volta */ }
     }));
-    if (got.length) commit('', () => { for (const [m, d] of got) applyMovieData(m, d); }, { undo: false, silent: true });
+    if (got.length) commit('', () => { for (const [m, d] of got) if (lib.movies.includes(m)) applyMovieData(m, d); }, { undo: false, silent: true, bg: true });
     return got.length;
+  }
+  /** una volta sola: scarica i dati nuovi (cast con le foto, saga, temi) di tutti i film e le serie collegati */
+  let upgrading = false;
+  async function upgradeMeta() {
+    if (upgrading || !API.hasKey()) return 0;
+    upgrading = true;
+    let n = 0;
+    try {
+      const recent = m => m.upTry && Date.now() - new Date(m.upTry) < 7 * 864e5;
+      const old = () => lib.movies.filter(m => m.db === 'tmdb' && (m.metaV || 0) < API.META_V && !recent(m));
+      for (let list = old().slice(0, 40); list.length; list = old().slice(0, 40)) {
+        const got = await fetchMeta(list);
+        if (!got) break; // offline: riprovo al prossimo avvio
+        for (const m of list) if ((m.metaV || 0) < API.META_V) m.upTry = nowIso(); // TMDB non risponde per questo film: non insisto
+        n += got;
+      }
+      for (const s of lib.shows.filter(x => !x.manual && (x.metaV || 0) < API.META_V && !recent(x))) {
+        s.upTry = nowIso();
+        try { if (await refreshShow(s.id)) n++; } catch (e) { /* riprovo la prossima volta */ }
+      }
+    } finally { upgrading = false; }
+    return n;
   }
   let refreshingM = false;
   /** in sottofondo: i film controllati più di un mese fa, prima quelli da vedere e quelli con dati mancanti */
@@ -444,7 +471,8 @@ const Store = (() => {
 
   let linking = null;
   const RETRY = 30 * 864e5;
-  const tried = x => x.tmdbTry && Date.now() - new Date(x.tmdbTry) < RETRY;
+  const LINK_V = 2; // con la 2: miniserie TV abbinate come film, serie miste TVmaze + TMDB (riprovo una volta subito)
+  const tried = x => x.tmdbTry && Date.now() - new Date(x.tmdbTry) < RETRY && (x.linkV || 0) >= LINK_V;
   function linkPending({ force = false } = {}) {
     return {
       movies: lib.movies.filter(m => !m.db && (force || !tried(m))),
@@ -452,11 +480,14 @@ const Store = (() => {
     };
   }
   function linkStatus() {
+    const S = lib.shows;
     return {
       movies: lib.movies.filter(m => m.db === 'tmdb').length, moviesTotal: lib.movies.length,
-      shows: lib.shows.filter(s => s.db === 'tmdb' || (s.db === 'imdb' && s.tmdb)).length, showsTotal: lib.shows.length,
-      missing: [...lib.movies.filter(m => !m.db && m.tmdbTry), ...lib.shows.filter(s => !s.db && s.tmdbTry && s.manual)].map(item => ({ t: item.watched && !Array.isArray(item.watched) ? 's' : 'm', item })),
-      kept: lib.shows.filter(s => !s.db && s.tmdbTry && !s.manual),
+      // una serie è a posto se ha l'elenco degli episodi da TMDB, IMDb o TVmaze
+      shows: S.filter(s => !s.manual).length, showsTotal: S.length,
+      fromImdb: S.filter(s => s.db === 'imdb').length,
+      fromTvmaze: S.filter(s => !s.manual && (s.db === 'tvmaze' || !s.db)).length,
+      missing: [...lib.movies.filter(m => !m.db && m.tmdbTry), ...S.filter(s => s.manual)].map(item => ({ t: item.watched && !Array.isArray(item.watched) ? 's' : 'm', item })),
       running: !!linking,
     };
   }
@@ -486,14 +517,15 @@ const Store = (() => {
       put(L => {
         for (const [m, d] of part) {
           if (d === undefined || !L.movies.includes(m)) continue; // errore di rete: riprovo al prossimo avvio
+          m.linkV = LINK_V;
           if (!d) { m.tmdbTry = nowIso(); m.tmdbWhy = 'missing'; res.missMovies++; continue; }
-          const dup = L.movies.find(x => x !== m && ((x.db === 'tmdb' && x.tmdb === d.tmdb) || (d.imdb && x.imdb === d.imdb)));
+          const dup = L.movies.find(x => x !== m && ((x.db === 'tmdb' && x.tmdb === d.tmdb && !!x.tmdbTv === !!d.tmdbTv) || (d.imdb && x.imdb === d.imdb)));
           if (dup && dup !== m) { mergeMovieInto(L, m, dup); res.movies++; continue; } // era in libreria due volte
           applyMovieData(m, d); delete m.tmdbTry; delete m.tmdbWhy; res.movies++;
         }
       });
     }
-    if (ss.length) await loadTvtime();
+    if (ss.length) { await loadTvtime(); await snapshot('link'); }
     for (let i = 0; i < ss.length; i += 6) { // serie: a gruppi di 6
       const part = await Promise.all(ss.slice(i, i + 6).map(async s => {
         let r;
@@ -506,9 +538,21 @@ const Store = (() => {
       put(L => {
         for (const [s, r] of part) {
           if (r === undefined || !L.shows.includes(s)) continue;
+          s.linkV = LINK_V;
           if (!r) { s.tmdbTry = nowIso(); s.tmdbWhy = 'missing'; res.missShows++; continue; }
           const plan = plans.get(s);
-          if (plan.keep) { s.tmdbTry = nowIso(); s.tmdbWhy = 'fewer'; res.keptShows++; continue; } // resta su TVmaze
+          if (plan.keep) {
+            // TMDB ha meno episodi: gli episodi restano quelli di TVmaze; se TMDB ne ha almeno 4 su 10
+            // è la stessa serie divisa in modo diverso, e da TMDB prendo titolo, immagini, trama e cast in italiano
+            const oldN = regular(EPS[String(s.id)]).length, newN = regular(r.episodes).length;
+            if (/^\d+$/.test(String(s.id)) && newN >= 0.4 * oldN) {
+              for (const k of ['title', 'poster', 'posterHi', 'background', 'genres', 'summary', 'rating', 'language', 'country', 'people', 'kw', 'metaV']) if (r.show[k] != null) s[k] = r.show[k];
+              s.aka = [...new Set([...(s.aka || []), ...(r.show.aka || [])])].filter(a => a && a !== s.title);
+              s.tmdb = r.show.tmdb; s.db = 'tvmaze'; delete s.tmdbTry; delete s.tmdbWhy;
+              res.shows++; continue;
+            }
+            s.tmdbTry = nowIso(); s.tmdbWhy = 'fewer'; res.keptShows++; continue; // resta su TVmaze
+          }
           if (linkShowData(L, s, r, plan)) linked.push([s, r]);
           res.shows++;
         }
@@ -654,8 +698,10 @@ const Store = (() => {
   async function refreshShow(id) {
     const s = show(id);
     if (!s || s.manual) return false;
-    const r = await API.showById(s.tmdb && s.db && API.hasKey() ? 'tmdb-' + s.tmdb : s.db === 'imdb' ? s.imdb : s.id);
-    if (!r) return false;
+    const r = s.db === 'tvmaze'
+      ? await API.showHybrid(s.id, API.hasKey() ? s.tmdb : null)
+      : await API.showById(s.tmdb && s.db && API.hasKey() ? 'tmdb-' + s.tmdb : s.db === 'imdb' ? s.imdb : s.id);
+    if (!r || !lib.shows.includes(s)) return false;
     // la fonte più completa è cambiata (TMDB <-> IMDb): gli episodi visti passano alla nuova numerazione
     const switched = !!(s.db && r.show.db && r.show.db !== s.db);
     const map = switched ? remapWatched(EPS[String(s.id)], s.watched, r.episodes) : null;
@@ -664,7 +710,7 @@ const Store = (() => {
       for (const k of SHOW_META) if (r.show[k] != null || k === 'ended') s[k] = r.show[k] ?? null;
       if (map) { s.watched = map.watched; s.extra = [...s.extra, ...map.extra].sort(); undoStack.length = 0; }
       s.epsFetchedAt = nowIso();
-    }, { undo: false, silent: true });
+    }, { undo: false, silent: true, bg: true });
     return true;
   }
   /** aggiorna gli episodi delle serie ancora in corso (o di tutte con force) */
@@ -692,6 +738,11 @@ const Store = (() => {
     commit(`Lista «${name}» creata`, L => { L.lists.push({ id, name, items: [], createdAt: nowIso() }); });
     return id;
   }
+  function createListWith(name, refs) {
+    const id = 'l-' + Date.now().toString(36);
+    commit(`Lista «${name}» creata con ${Fmt.plural(refs.length, 'titolo', 'titoli')}`, L => { L.lists.push({ id, name, items: [...refs], createdAt: nowIso() }); });
+    return id;
+  }
   function renameList(id, name) {
     const l = lib.lists.find(x => x.id === id);
     commit('Lista rinominata', () => { l.name = name; });
@@ -700,9 +751,10 @@ const Store = (() => {
     const l = lib.lists.find(x => x.id === id);
     commit(`Lista «${l.name}» eliminata`, L => { L.lists = L.lists.filter(x => x !== l); });
   }
-  function toggleInList(id, ref) {
+  function toggleInList(id, ref, on) {
     const l = lib.lists.find(x => x.id === id);
     const has = l.items.includes(ref);
+    if (on === has) return;
     commit(has ? `Tolto da «${l.name}»` : `Aggiunto a «${l.name}»`, () => {
       l.items = has ? l.items.filter(r => r !== ref) : [ref, ...l.items];
     });
@@ -713,6 +765,39 @@ const Store = (() => {
     const id = rest.join(':');
     const item = t === 'm' ? movie(id) : show(id);
     return item ? { type: t, item } : null;
+  }
+
+  /* ---------------------------------------------------------- copie di sicurezza automatiche
+     Nel browser restano alcune copie della libreria: una al giorno e una prima di ogni operazione
+     importante (importare un backup, cancellare tutto, ripristinare). Si possono ripristinare da Impostazioni. */
+  const SNAP_REASON = { auto: 'Copia del giorno', import: 'Prima di importare un backup', restore: 'Prima di un ripristino', link: 'Prima del collegamento a TMDB', reset: 'Prima di cancellare tutto' };
+  const snapList = async () => (await DB.get('snapidx').catch(() => null)) || [];
+  async function snapshot(reason) {
+    if (!lib || (!lib.movies.length && !lib.shows.length)) return;
+    try {
+      const at = nowIso(), old = await snapList();
+      // chiave unica anche per due copie nello stesso secondo (es. copia del giorno e collegamento)
+      let k = 'snap:' + new Date().toISOString();
+      while (old.some(x => x.k === k)) k += '+';
+      await DB.set(k, lib);
+      const idx = [{ k, at, reason, movies: lib.movies.length, shows: lib.shows.length, lists: lib.lists.length }, ...old.filter((x, i, a) => a.findIndex(y => y.k === x.k) === i)]
+        .sort((a, b) => b.at.localeCompare(a.at));
+      // tengo le 3 più recenti e la più recente di ognuno degli ultimi 7 giorni con copie
+      const keep = new Set(idx.slice(0, 3).map(x => x.k)), days = new Set();
+      for (const x of idx) { const d = localDay(x.at); if (!days.has(d) && days.size < 7) { days.add(d); keep.add(x.k); } }
+      await DB.set('snapidx', idx.filter(x => keep.has(x.k)));
+      for (const x of idx) if (!keep.has(x.k)) await DB.del(x.k).catch(() => {});
+    } catch (e) { console.warn('Copia di sicurezza non riuscita', e); }
+  }
+  async function dailySnapshot() {
+    const idx = await snapList();
+    if (!idx.length || Date.now() - new Date(idx[0].at) > 20 * 3600e3) await snapshot('auto');
+  }
+  async function restoreSnapshot(k) {
+    const L = await DB.get(k);
+    if (!L || !Array.isArray(L.movies)) throw new Error('Copia non trovata');
+    await snapshot('restore');
+    commit(`Ripristinata la copia: ${Fmt.plural(L.movies.length, 'film', 'film')} e ${Fmt.plural(L.shows.length, 'serie', 'serie')}`, () => { lib = L; migrate(); });
   }
 
   /* ---------------------------------------------------------- backup */
@@ -726,6 +811,7 @@ const Store = (() => {
   async function importData(obj) {
     const L = obj && (obj.library || obj);
     if (!L || !Array.isArray(L.movies) || !Array.isArray(L.shows)) throw new Error('Il file non sembra un backup della Cineteca');
+    await snapshot('import');
     if (obj.settings?.tmdbKey && !API.hasKey()) API.setKey(obj.settings.tmdbKey);
     if (obj.episodes && typeof obj.episodes === 'object') {
       Object.assign(EPS, obj.episodes);
@@ -734,18 +820,20 @@ const Store = (() => {
     commit(`Backup importato: ${L.movies.length} film, ${L.shows.length} serie`, () => { lib = L; migrate(); });
   }
   async function resetAll() {
+    await snapshot('reset');
     clearTimeout(saveT);
     const ks = await DB.keys();
     for (const k of ks) if (k === 'library' || String(k).startsWith('eps:')) await DB.del(k);
   }
 
   return {
-    load, on, onSave, flush, pending, commit, undoLast, get saveState() { return saveState; },
-    movies, shows, lists, movie, show, eps, info, lastView, firstView, linkLibrary, linkStatus,
+    load, on, onSave, flush, pending, commit, undoLast, get saveState() { return saveState; }, rev: () => rev,
+    movies, shows, lists, movie, show, eps, info, lastView, firstView, linkLibrary, linkStatus, upgradeMeta,
     addMovie, setMovieStatus, addViewing, removeViewing, removeMovie, relinkMovie, refreshMovies, refreshMovie,
     setRating, toggleFav, setNotes,
     addShow, toggleEp, markNext, markSeason, markUpTo, markAll, manualExtra, setArchived, removeShow, relinkShow, refreshShow, refreshStale,
-    createList, renameList, deleteList, toggleInList, listsOf, resolveRef,
+    createList, createListWith, renameList, deleteList, toggleInList, listsOf, resolveRef,
     exportObj, exportText, importData, resetAll,
+    snapshot, dailySnapshot, snapList, restoreSnapshot, SNAP_REASON,
   };
 })();

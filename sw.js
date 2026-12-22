@@ -5,14 +5,14 @@
    - locandine e immagini: prima la cache (si vedono anche offline)
    - API (Cinemeta, TVmaze): sempre dalla rete
    ============================================================ */
-const VERSION = 'cineteca-v2';
+const VERSION = 'cineteca-v4';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
-  './js/ui.js', './js/db.js', './js/api.js', './js/store.js', './js/views.js', './js/stats.js', './js/app.js',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
+  './js/ui.js', './js/db.js', './js/api.js', './js/store.js', './js/views.js', './js/raccolte.js', './js/stats.js', './js/app.js',
+  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/tmdb.svg',
 ];
-const IMG_CACHE = 'cineteca-img';
-const IMG_MAX = 1500;
+const IMG_CACHE = 'cineteca-img2'; // la vecchia cache (risposte opache, pesanti per la quota) viene cancellata
+const IMG_MAX = 3000;
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -30,6 +30,8 @@ async function trimImages() {
   const keys = await c.keys();
   for (let i = 0; i < keys.length - IMG_MAX; i++) await c.delete(keys[i]);
 }
+let trimT = null;
+const trimSoon = () => { clearTimeout(trimT); trimT = setTimeout(trimImages, 4000); };
 
 self.addEventListener('fetch', e => {
   const req = e.request;
@@ -40,13 +42,18 @@ self.addEventListener('fetch', e => {
   if (req.destination === 'image' && /metahub\.space|tvmaze\.com|media-amazon\.com|image\.tmdb\.org/.test(url.hostname)) {
     e.respondWith((async () => {
       const c = await caches.open(IMG_CACHE);
-      const hit = await c.match(req);
+      const hit = await c.match(req.url);
       if (hit) return hit;
       try {
-        const res = await fetch(req);
-        if (res.ok || res.type === 'opaque') { c.put(req, res.clone()); trimImages(); }
+        // richiesta "cors": in cache l'immagine occupa il suo spazio vero
+        // (le risposte opache il browser le conta diversi MB l'una e riempirebbero lo spazio dei dati)
+        const res = await fetch(req.url, { mode: 'cors', credentials: 'omit' });
+        if (res.ok) { c.put(req.url, res.clone()); trimSoon(); }
         return res;
-      } catch (err) { return hit || Response.error(); }
+      } catch (err) {
+        // il sito non lo permette (o sei offline): la carico come sempre, senza tenerla
+        try { return await fetch(req); } catch (e2) { return Response.error(); }
+      }
     })());
     return;
   }

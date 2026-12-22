@@ -30,7 +30,7 @@ function colChart(data, { act, unit = '', ariaLabel = '' } = {}) {
 function hbarChart(rows, { unit = '' } = {}) {
   const max = Math.max(1, ...rows.map(r => r.value));
   return `<div class="hbars">${rows.map(r => `<div class="hbar ${r.act ? 'lnk' : ''}" ${r.act ? `data-act="${r.act}" ${Object.entries(r.data || {}).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')} role="button" tabindex="0"` : ''} data-tip="${esc(`${r.label}: ${Fmt.num(r.value)} ${unit}`)}">
-    <span class="l">${esc(r.label)}</span><span class="t"><i style="width:${r.value / max * 100}%"></i></span><span class="n">${Fmt.num(r.value)}</span></div>`).join('')}</div>`;
+    <span class="l">${r.face !== undefined ? faceImg(r.label, r.face, 'xs') : ''}${esc(r.label)}</span><span class="t"><i style="width:${r.value / max * 100}%"></i></span><span class="n">${Fmt.num(r.value)}</span></div>`).join('')}</div>`;
 }
 
 function dataTable(rows, c1, c2) {
@@ -86,8 +86,11 @@ V.stats = () => {
   const decData = [];
   if (decs.length) for (let d = decs[0]; d <= decs[decs.length - 1]; d += 10) decData.push({ key: d, label: `Anni ${d}`, short: String(d), value: decadesMap.get(d) || 0 });
   const topDec = [...decData].sort((a, b) => b.value - a.value)[0];
-  const directors = countTop(movies.flatMap(m => m.director), 10);
-  const actors = countTop(movies.flatMap(m => m.cast.slice(0, 6)), 12);
+  // persone: dalle raccolte (con foto e scheda), contando solo i film visti
+  const topPeople = (kind, n) => Groups.list(kind, true).filter(g => g.seen).sort((a, b) => b.seen - a.seen || a.name.localeCompare(b.name, 'it')).slice(0, n)
+    .map(g => ({ label: g.name, value: g.seen, face: g.face || null, ...(g.pid ? { act: 'go', data: { href: '#persona/' + g.pid } } : { act: 'filterPerson', data: { name: g.name } }) }));
+  const directors = topPeople('regia', 10);
+  const actors = topPeople('attori', 12);
   const topShows = infos.filter(([, i]) => i.total).sort((a, b) => b[1].total - a[1].total).slice(0, 10);
   const rated = [...allMovies.map(m => m.rating), ...shows.map(s => s.myRating)].filter(Boolean);
   const ratingData = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5].map(v => ({ key: v, label: `${fmtR(v)} stelle`, short: fmtR(v), value: rated.filter(r => r === v).length }));
@@ -142,14 +145,14 @@ V.stats = () => {
 
       <div class="st-card">
         <h3>Registi più visti</h3>
-        <p class="lede">${directors.length ? `<b>${esc(directors[0][0])}</b> guida la classifica con ${Fmt.num(directors[0][1])} film.` : ''}</p>
-        ${hbarChart(directors.map(([n, v]) => ({ label: n, value: v, act: 'filterPerson', data: { name: n } })), { unit: 'film' })}
+        <p class="lede">${directors.length ? `<b>${esc(directors[0].label)}</b> guida la classifica con ${Fmt.num(directors[0].value)} film.` : ''}</p>
+        ${hbarChart(directors, { unit: 'film' })}
       </div>
 
       <div class="st-card">
         <h3>Attori più visti</h3>
-        <p class="lede">${actors.length ? `Hai visto <b>${esc(actors[0][0])}</b> in ${Fmt.num(actors[0][1])} film.` : ''}</p>
-        ${hbarChart(actors.map(([n, v]) => ({ label: n, value: v, act: 'filterPerson', data: { name: n } })), { unit: 'film' })}
+        <p class="lede">${actors.length ? `Hai visto <b>${esc(actors[0].label)}</b> in ${Fmt.num(actors[0].value)} film.` : ''}</p>
+        ${hbarChart(actors, { unit: 'film' })}
       </div>
 
       <div class="st-card">

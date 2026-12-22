@@ -6,6 +6,7 @@
 <title>Cineteca</title>
 <meta name="description" content="Cineteca: il diario personale di film e serie TV. Segna i film visti, segui le serie episodio per episodio, guarda il calendario delle uscite e le statistiche.">
 <meta name="theme-color" content="#0e0c11">
+<meta name="robots" content="noindex, nofollow">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
@@ -37,7 +38,7 @@
     <a class="brand sm" href="#home" aria-label="Cineteca, home"><span class="logo"></span></a>
     <label class="search" for="q">
       <span class="search-i"></span>
-      <input id="q" type="search" placeholder="Cerca film e serie…" autocomplete="off" spellcheck="false" aria-label="Cerca film e serie">
+      <input id="q" type="search" placeholder="Cerca film, serie e attori…" autocomplete="off" spellcheck="false" aria-label="Cerca film, serie e attori">
       <kbd>/</kbd>
     </label>
     <button class="btn pri add-btn" data-act="openAdd" type="button"><span class="i-plus"></span><span class="lbl">Aggiungi</span></button>
@@ -55,13 +56,14 @@
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <div id="dlg" class="dlg-root"></div>
   <div id="tip" class="tip" role="tooltip" hidden></div>
-  <input type="file" id="importFile" accept=".json,application/json" hidden>
+  <input type="file" id="importFile" accept=".json,.txt,application/json,text/plain" hidden>
 
   <script src="js/ui.js"></script>
   <script src="js/db.js"></script>
   <script src="js/api.js"></script>
   <script src="js/store.js"></script>
   <script src="js/views.js"></script>
+  <script src="js/raccolte.js"></script>
   <script src="js/stats.js"></script>
   <script src="js/app.js"></script>
 </body>
