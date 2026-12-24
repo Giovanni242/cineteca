@@ -5,10 +5,10 @@
    - locandine e immagini: prima la cache (si vedono anche offline)
    - API (Cinemeta, TVmaze): sempre dalla rete
    ============================================================ */
-const VERSION = 'cineteca-v4';
+const VERSION = 'cineteca-v5';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
-  './js/ui.js', './js/db.js', './js/api.js', './js/store.js', './js/views.js', './js/raccolte.js', './js/stats.js', './js/app.js',
+  './js/ui.js', './js/db.js', './js/api.js', './js/store.js', './js/qr.js', './js/sync.js', './js/views.js', './js/raccolte.js', './js/stats.js', './js/extra.js', './js/app.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/tmdb.svg',
 ];
 const IMG_CACHE = 'cineteca-img2'; // la vecchia cache (risposte opache, pesanti per la quota) viene cancellata
@@ -75,7 +75,7 @@ self.addEventListener('fetch', e => {
     e.respondWith((async () => {
       try {
         const res = await fetch(req);
-        if (res.ok && !url.pathname.includes('/data/')) (await caches.open(VERSION)).put(req, res.clone());
+        if (res.ok && !url.search && !url.pathname.includes('/data/')) (await caches.open(VERSION)).put(req, res.clone());
         return res;
       } catch (err) {
         const hit = await caches.match(req, { ignoreSearch: true }) || (req.mode === 'navigate' && await caches.match('./index.html'));

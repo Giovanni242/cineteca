@@ -21,6 +21,20 @@ const UIS = (() => {
 const saveUIS = () => { try { localStorage.setItem('cineteca.ui', JSON.stringify(UIS)); } catch (e) { /* facoltativo */ } };
 
 const fmtR = v => String(v).replace('.', ',');
+const fmt1 = v => Number(v).toFixed(1).replace('.', ',');
+/** i voti del pubblico di un film (k='m') o di una serie: [fonte, voto su 10, numero di voti] */
+function ratingsOf(it, k) {
+  const r = [];
+  if (it.imdbRating) r.push(['IMDb', it.imdbRating, 0]);
+  if (k === 'm' && it.tmdbRating) r.push(['TMDB', it.tmdbRating, it.tmdbVotes || 0]);
+  if (k === 's' && it.rating) r.push([it.tmdb ? 'TMDB' : it.db === 'imdb' ? 'IMDb' : 'TVmaze', it.rating, it.votes || 0]);
+  return r.filter((x, i, a) => a.findIndex(y => y[0] === x[0]) === i);
+}
+const metaRatings = rs => rs.map(([src, v]) => `<span>${src} <b>${fmtR(v)}</b></span>`).join('');
+function ratingsLine(rs) {
+  if (!rs.length) return '';
+  return `<div class="pub-r">${rs.map(([src, v, n]) => `<span class="pr"><b>${fmt1(v)}</b><small>${src}${n ? ` · ${Fmt.plural(n, 'voto', 'voti')}` : ''}</small></span>`).join('')}</div>`;
+}
 const norm = s => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const STATE_LBL = { watching: 'In corso', uptodate: 'Al passo', notstarted: 'Da iniziare', completed: 'Completata', archived: 'Archiviata' };
 const SHOW_STATUS = { Running: 'In onda', Ended: 'Conclusa', 'To Be Determined': 'In attesa di rinnovo', 'In Development': 'In sviluppo' };
@@ -124,7 +138,7 @@ function runLazy(root = document) {
     const args = JSON.parse(el.dataset.args || '{}');
     el.removeAttribute('data-lazy');
     DB.cached(L.key(args), L.ttl, () => L.fetch(args))
-      .then(v => { if (el.isConnected) el.innerHTML = v == null ? '' : L.html(v, args); })
+      .then(v => { if (!el.isConnected) return; el.innerHTML = v == null ? '' : L.html(v, args); if (v != null) L.done?.(v, args, el); })
       .catch(() => { if (el.isConnected) el.innerHTML = L.fail ? L.fail(args) : ''; });
   }
 }
@@ -163,13 +177,15 @@ function sagaStrip(m) {
 V.welcome = () => `<div class="page"><section class="welcome">
   <div class="logo"></div>
   <h1>Benvenuto nella Cineteca</h1>
-  <p>Il tuo diario di film e serie TV. Hai già la Cineteca sul computer? Porta qui i tuoi dati in un minuto:</p>
+  <p>Il tuo diario di film e serie TV: quello che hai visto, cosa vedere, gli episodi che escono.</p>
+  <h3 class="w-h">Hai già la Cineteca su un altro dispositivo?</h3>
   <ol class="steps">
-    <li><span>Sul computer apri <b>Impostazioni → Esporta backup</b>.</span></li>
-    <li><span>Manda il file sul telefono (OneDrive, Google Drive, una mail a te stesso…).</span></li>
-    <li><span>Qui premi <b>Importa un backup</b> e scegli il file.</span></li>
+    <li><span>Lì apri <b>Impostazioni</b> e premi <b>Collega un telefono</b>.</span></li>
+    <li><span>Inquadra il codice con la fotocamera di questo telefono: i tuoi dati arrivano da soli.</span></li>
   </ol>
-  <div class="big-acts"><button class="btn pri" type="button" data-act="importJson">${icon('upload')} Importa un backup</button><button class="btn" type="button" data-act="openAdd">${icon('search')} Parti da zero</button></div>
+  <p class="mut" style="font-size:14.5px">Non hai la sincronizzazione? Fai un backup sull'altro dispositivo e importalo qui.</p>
+  <div class="big-acts"><button class="btn pri" type="button" data-act="openAdd">${icon('search')} Parti da zero</button><button class="btn" type="button" data-act="importJson">${icon('upload')} Importa un backup</button></div>
+  ${API.hasKey() ? '' : `<p class="mut" style="font-size:14px;margin-top:18px">Consiglio: in <a class="ul" href="#impostazioni">Impostazioni</a> inserisci una chiave gratuita di TMDB per avere titoli, trame e attori in italiano.</p>`}
 </section></div>`;
 
 V.home = () => {
@@ -251,7 +267,8 @@ V.home = () => {
   if (onThisDay.length) secs.push(`<section class="sec"><div class="sec-h"><h2>Un giorno come oggi</h2></div>${row(onThisDay.map(m => { const d = m.watched.find(x => localDay(x).slice(5) === md); return movieCard(m, { sub: `${localDay(d).slice(0, 4)} · ${Fmt.ago(d)}` }); }).join(''))}</section>`);
   if (favs.length) secs.push(`<section class="sec"><div class="sec-h"><h2>I tuoi preferiti</h2></div>${row(favs.map(m => movieCard(m)).join(''))}</section>`);
 
-  return `${hero}<div class="page">${backupNote()}${figs}${secs.join('')}</div>`;
+  const tn = `<a class="tn-link" href="#stasera">${icon('shuffle')}<span><b>Cosa guardo stasera?</b><small>Un film nuovo, il prossimo episodio o un classico da rivedere</small></span>${icon('chev')}</a>`;
+  return `${hero}<div class="page">${backupNote()}${figs}${tn}${secs.join('')}</div>`;
 };
 
 /** promemoria discreto per non perdere i dati (solo se serve) */
@@ -261,9 +278,10 @@ function backupNote() {
   try { off = +localStorage.getItem('cineteca.bannerOff') || 0; last = localStorage.getItem('cineteca.lastExport'); } catch (e) { /* */ }
   if (off > Date.now()) return '';
   const x = `<button class="icon-btn sm" type="button" data-act="bannerOff" aria-label="Non ora" title="Non ora">${icon('x')}</button>`;
-  if (F.state === 'none') return `<div class="note">${icon('shield')}<span><b>Salvataggio automatico.</b> Collega un file nella cartella OneDrive: la Cineteca ci salverà ogni modifica e i tuoi dati saranno sempre al sicuro.</span><button class="btn sm pri" type="button" data-act="linkFile">Collega un file</button>${x}</div>`;
-  if (F.state === 'unsupported' && (!last || Date.now() - new Date(last) > 30 * 864e5)) {
-    return `<div class="note">${icon('shield')}<span>${last ? `L'ultimo backup è del <b>${esc(Fmt.date(last))}</b>.` : '<b>Non hai ancora un backup.</b>'} Salvane uno su Drive o OneDrive: così non perdi niente anche se cambi telefono.</span><button class="btn sm pri" type="button" data-act="exportJson">Fai il backup</button>${x}</div>`;
+  // sincronizzata (una copia sta nell'archivio privato) o salvata su file: niente promemoria
+  if (Sync.cfg || F.state === 'ok') return '';
+  if (!last || Date.now() - new Date(last) > 30 * 864e5) {
+    return `<div class="note">${icon('shield')}<span><b>Metti al sicuro i tuoi dati.</b> Attiva la sincronizzazione: telefono e computer restano uguali e una copia sta nel tuo archivio privato. ${last ? `L'ultimo backup è del ${esc(Fmt.date(last))}.` : ''}</span><button class="btn sm pri" type="button" data-act="syncSetup">Attiva</button><button class="btn sm" type="button" data-act="exportJson">Fai un backup</button>${x}</div>`;
   }
   return '';
 }
@@ -280,7 +298,7 @@ function calItem(s, e, withDate = false) {
 }
 
 /* ---------------------------------------------------------- film */
-const MOVIE_SORTS = { date: 'Data di visione', title: 'Titolo', year: 'Anno di uscita', rating: 'Il mio voto', imdb: 'Voto IMDb', runtime: 'Durata', added: 'Aggiunti di recente' };
+const MOVIE_SORTS = { date: 'Data di visione', title: 'Titolo', year: 'Anno di uscita', rating: 'Il mio voto', imdb: 'Voto IMDb', tmdb: 'Voto TMDB', runtime: 'Durata', added: 'Aggiunti di recente' };
 
 function filteredMovies() {
   const st = UIS.movies;
@@ -302,6 +320,7 @@ function filteredMovies() {
     year: (a, b) => (b.year || 0) - (a.year || 0),
     rating: (a, b) => (b.rating || 0) - (a.rating || 0) || a.title.localeCompare(b.title, 'it'),
     imdb: (a, b) => (b.imdbRating || 0) - (a.imdbRating || 0),
+    tmdb: (a, b) => (b.tmdbRating || 0) - (a.tmdbRating || 0) || (b.tmdbVotes || 0) - (a.tmdbVotes || 0),
     runtime: (a, b) => (b.runtime || 0) - (a.runtime || 0),
   }[k] || ((a, b) => 0);
   return [...list].sort(by);
@@ -327,7 +346,9 @@ function moviesList() {
     for (const m of list) { const y = Store.lastView(m) ? localDay(Store.lastView(m)).slice(0, 4) : 'Senza data'; if (!groups.has(y)) groups.set(y, []); groups.get(y).push(m); }
     return [...groups].map(([y, ms]) => `<div class="year-h"><h2>${esc(y)}</h2><span>${Fmt.plural(ms.length, 'film', 'film')}</span></div><div class="grid">${ms.map(m => movieCard(m)).join('')}</div>`).join('');
   }
-  return count + `<div class="grid">${list.map(m => movieCard(m, { quick: true })).join('')}</div>`;
+  // ordinati per voto: il voto sotto la locandina
+  const sub = { imdb: m => m.imdbRating ? `IMDb ${fmtR(m.imdbRating)}` : 'Senza voto IMDb', tmdb: m => m.tmdbRating ? `TMDB ${fmtR(m.tmdbRating)}` : 'Senza voto TMDB', rating: m => m.rating ? `Il mio voto: ${fmtR(m.rating)}` : 'Non votato' }[st.sort];
+  return count + `<div class="grid">${list.map(m => movieCard(m, { quick: true, ...(sub ? { sub: sub(m) } : {}) })).join('')}</div>`;
 }
 
 /** i filtri dei film: in riga sul computer, in un pannello sul telefono */
@@ -482,7 +503,7 @@ V.movie = async id => {
       <div>
         <div class="kicker">${esc(kicker)}</div>
         <h1>${esc(m.title)}</h1>
-        <div class="meta">${m.year ? `<b>${m.year}</b>` : ''}${m.runtime ? `<span>${Fmt.runtime(m.runtime)}</span>` : ''}${m.genres.length ? `<span>${esc(m.genres.join(', '))}</span>` : ''}${m.imdbRating ? `<span>IMDb <b>${fmtR(m.imdbRating)}</b></span>` : m.tmdbRating ? `<span>TMDB <b>${fmtR(m.tmdbRating)}</b></span>` : ''}</div>
+        <div class="meta">${m.year ? `<b>${m.year}</b>` : ''}${m.runtime ? `<span>${Fmt.runtime(m.runtime)}</span>` : ''}${m.genres.length ? `<span>${esc(m.genres.join(', '))}</span>` : ''}${metaRatings(ratingsOf(m, 'm'))}</div>
         <div class="acts">${acts}${trailer ? `<a class="btn" href="${esc(trailer)}" target="_blank" rel="noopener">${icon('play')} Trailer</a>` : ''}</div>
       </div>
     </div>
@@ -497,8 +518,9 @@ V.movie = async id => {
       ${sharedCast.length ? `<section><div class="sec-h"><h2>Con gli stessi attori</h2></div>${row(sharedCast.map(x => movieCard(x)).join(''))}</section>` : ''}
     </div>
     ${inLib ? `<aside class="mine">
-      <div class="panel"><h3>Il mio voto</h3>
-        <div class="rating-line">${stars(m.rating || 0, 'rate', ref)}<span class="val">${m.rating ? fmtR(m.rating) : ''}</span></div>
+      <div class="panel"><h3>Valutazioni</h3>
+        <div class="rating-line"><span class="lbl">Il mio voto</span>${stars(m.rating || 0, 'rate', ref)}<span class="val">${m.rating ? fmtR(m.rating) : ''}</span></div>
+        ${ratingsLine(ratingsOf(m, 'm'))}
       </div>
       <div class="panel"><h3>Visioni <span class="r"><button class="btn sm" type="button" data-act="addViewing" data-id="${esc(m.id)}">${icon('plus')} Aggiungi</button></span></h3>
         ${m.watched.length ? `<div class="views">${m.watched.map((d, i) => `<div class="view-row">${icon('eye')}<span>${esc(Fmt.date(d))}</span><span class="dim">${esc(Fmt.ago(d))}</span><button class="icon-btn x" type="button" data-act="rmViewing" data-id="${esc(m.id)}" data-i="${i}" aria-label="Rimuovi visione">${icon('x')}</button></div>`).join('')}</div>` : '<p class="mut" style="font-size:14.5px;margin:0">Non l\'hai ancora visto.</p>'}
@@ -538,16 +560,87 @@ const showPreview = new Map();
 
 function seasonRows(s, n) {
   const today = todayStr();
+  const X = DB.peek('epx:' + s.id) || null; // voti e trame, se già scaricati
   return Store.info(s).reg.filter(e => e[1] === n).map(e => {
     const k = e[1] + 'x' + e[2], w = s.watched[k], future = !e[4] || e[4] > today;
     const when = !e[4] ? 'Data da annunciare' : future ? `Esce ${Fmt.dayLabel(e[4]).toLowerCase()} (${Fmt.rel(e[4])})` : Fmt.day(e[4]);
+    const d = X?.[k], my = s.epRate?.[k];
+    const chips = `${d?.r ? `<span class="ep-r" title="Voto ${esc(d.src)}${d.v ? ` (${Fmt.plural(d.v, 'voto', 'voti')})` : ''}">${icon('star')}${fmt1(d.r)}</span>` : ''}${my ? `<span class="ep-my" title="Il tuo voto">${icon('user')}${fmtR(my)}</span>` : ''}`;
     return `<div class="ep-row ${future ? 'future' : ''}">
       <span class="num">E${pad(e[2])}</span>
-      <div class="nm">${esc(e[3] || `Episodio ${e[2]}`)}<small>${esc(when)}${w ? ` · visto il ${esc(Fmt.date(w))}` : ''}</small></div>
+      <button class="nm" type="button" data-act="openEp" data-id="${esc(s.id)}" data-k="${k}"><span class="nm-t"><span class="nm-n">${esc(e[3] || `Episodio ${e[2]}`)}</span>${chips}</span><small>${esc(when)}${w ? ` · visto il ${esc(Fmt.date(w))}` : ''}</small></button>
       ${!future && !w ? `<button class="icon-btn upto" type="button" data-act="upTo" data-id="${esc(s.id)}" data-k="${k}" title="Segna visti tutti fino a qui" aria-label="Segna visti tutti fino a ${Fmt.ep(e[1], e[2])}">${icon('checks')}</button>` : '<span></span>'}
       ${future ? '<span></span>' : `<button class="check ${w ? 'on' : ''}" type="button" data-act="toggleEp" data-id="${esc(s.id)}" data-k="${k}" aria-pressed="${!!w}" aria-label="${Fmt.ep(e[1], e[2])} visto">${icon('check')}</button>`}
     </div>`;
   }).join('');
+}
+
+/** contenuto della finestra di un episodio */
+function epSheet(s, e, d, loading = false) {
+  const k = e[1] + 'x' + e[2], w = s.watched[k], future = !e[4] || e[4] > todayStr();
+  const meta = [Fmt.ep(e[1], e[2]), e[4] ? Fmt.day(e[4]) : '', e[6] ? Fmt.runtime(e[6]) : ''].filter(Boolean).join(' · ');
+  return `${d?.st ? `<img class="ep-still" src="${esc(d.st)}" alt="" decoding="async">` : ''}
+    <div class="ep-h"><small>${esc(meta)}</small><h3>${esc(e[3] || `Episodio ${e[2]}`)}</h3></div>
+    ${d?.r ? `<div class="ep-rt"><b>${fmt1(d.r)}</b><span>su 10 · voto ${esc(d.src)}${d.v ? `<br>${Fmt.plural(d.v, 'voto', 'voti')}` : ''}</span></div>` : ''}
+    ${loading ? '<p class="mut ep-ov"><span class="spin"></span> Carico trama e voti…</p>' : d?.ov ? `<p class="ep-ov">${esc(d.ov)}</p>` : `<p class="mut ep-ov">${d ? 'Trama non disponibile.' : epxOk(s) ? 'Senza connessione non riesco a scaricare trama e voti.' : 'Per questa serie non ho trama e voti degli episodi.'}</p>`}
+    <div class="ep-mine"><span>Il tuo voto</span>${stars(s.epRate?.[k] || 0, 'rate', `e:${s.id}:${k}`)}</div>
+    ${future ? '' : `<button class="btn ${w ? 'on' : 'pri'} ep-w" type="button" data-epw aria-pressed="${!!w}">${icon('check')} ${w ? `Visto il ${esc(Fmt.date(w))}` : 'Segna come visto'}</button>${w ? '<small class="mut ep-hint">Tocca di nuovo per segnarlo come non visto</small>' : ''}`}`;
+}
+/** posso scaricare voti e trame degli episodi di questa serie? */
+const epxOk = s => !s.manual && ((s.db === 'tvmaze' && /^\d+$/.test(String(s.id))) || (s.db === 'imdb' && s.imdb) || (s.tmdb && API.hasKey()));
+Lazy.epx = {
+  key: a => 'epx:' + a.id, ttl: 7 * 864e5,
+  fetch: a => { const s = Store.show(a.id); return s ? API.episodeDetails(s) : null; },
+  html: (X, a) => { const s = Store.show(a.id); return s ? epHeat(s, X) : ''; },
+  // arrivati i voti: li aggiungo alle stagioni già aperte
+  done: (X, a) => {
+    const s = Store.show(a.id);
+    if (s) for (const b of $$('.season.open')) { const body = $('.season-b', b); if (body) body.innerHTML = seasonRows(s, +b.dataset.season); }
+  },
+};
+/** mappa dei voti di tutti gli episodi (stagioni in colonna) e i più votati */
+function epHeat(s, X) {
+  const i = Store.info(s);
+  const k = e => e[1] + 'x' + e[2];
+  const rated = i.reg.filter(e => X[k(e)]?.r);
+  if (rated.length < 4) return '';
+  const srcs = [...new Set(rated.map(e => X[k(e)].src).filter(Boolean))];
+  const src = srcs.join(' e ') || 'TMDB';
+  // scala di colore adattata ai voti di questa serie (senza i casi estremi), almeno 1,5 punti
+  const vals = rated.map(e => X[k(e)].r).sort((a, b) => a - b);
+  const q = f => vals[Math.min(vals.length - 1, Math.max(0, Math.round(f * (vals.length - 1))))];
+  let lo = Math.floor(q(0.05) * 2) / 2, hi = Math.ceil(q(0.95) * 2) / 2;
+  if (hi - lo < 1.5) { const mid = (hi + lo) / 2; lo = mid - 0.75; hi = mid + 0.75; }
+  const lvl = r => Math.max(0, Math.min(1, (r - lo) / (hi - lo))).toFixed(2);
+  const tip = e => `${Fmt.ep(e[1], e[2])} · ${e[3] || 'Episodio ' + e[2]} · ${fmt1(X[k(e)].r)}${X[k(e)].v ? ` (${Fmt.plural(X[k(e)].v, 'voto', 'voti')})` : ''}`;
+  const seasons = i.seasons;
+  const maxE = Math.max(...i.reg.map(e => e[2]));
+  const big = seasons.length > 30 || maxE > 60 || i.reg.length > 600;
+  const avg = n => { const r = rated.filter(e => e[1] === n).map(e => X[k(e)].r); return r.length ? r.reduce((a, b) => a + b, 0) / r.length : null; };
+  let grid = '';
+  if (!big) {
+    const byKey = new Map(i.reg.map(e => [k(e), e]));
+    const head = `<span class="hh"></span>${seasons.map(n => `<span class="hh">S${n}</span>`).join('')}`;
+    const avgRow = `<span class="hl">Media</span>${seasons.map(n => { const a = avg(n); return a ? `<span class="hc avg" style="--l:${lvl(a)}">${fmt1(a)}</span>` : '<span class="hc none"></span>'; }).join('')}`;
+    let rows = '';
+    for (let en = 1; en <= maxE; en++) {
+      rows += `<span class="hl">E${en}</span>` + seasons.map(n => {
+        const e = byKey.get(n + 'x' + en);
+        if (!e) return '<span class="hc gap"></span>';
+        const d = X[k(e)];
+        return d?.r ? `<button class="hc" type="button" style="--l:${lvl(d.r)}" data-act="openEp" data-id="${esc(s.id)}" data-k="${k(e)}" data-tip="${esc(tip(e))}" aria-label="${esc(tip(e))}">${fmt1(d.r)}</button>` : `<button class="hc none" type="button" data-act="openEp" data-id="${esc(s.id)}" data-k="${k(e)}" aria-label="${esc(Fmt.ep(e[1], e[2]))}, senza voto">–</button>`;
+      }).join('');
+    }
+    grid = `<div class="heat-wrap"><div class="heat" style="--cols:${seasons.length}">${head}${avgRow}${rows}</div></div>
+      <div class="heat-leg" aria-hidden="true"><span>${fmt1(lo)} o meno</span><i></i><span>${fmt1(hi)} e più</span></div>`;
+  }
+  const good = rated.filter(e => X[k(e)].src !== 'TMDB' || X[k(e)].v >= 3);
+  const best = (good.length >= 5 ? good : rated).sort((a, b) => X[k(b)].r - X[k(a)].r || (X[k(b)].v || 0) - (X[k(a)].v || 0)).slice(0, 5);
+  return `<section class="eph"><div class="sec-h"><h2>Valutazioni degli episodi</h2><span class="mut" style="font-size:13.5px">voti di ${esc(src)}, su 10</span></div>
+    ${grid}
+    <h3 class="eph-t">Gli episodi più amati</h3>
+    <div class="best-eps">${best.map((e, j) => `<button class="be" type="button" data-act="openEp" data-id="${esc(s.id)}" data-k="${k(e)}"><span class="pos">${j + 1}</span><span class="t"><b>${esc(e[3] || 'Episodio ' + e[2])}</b><small>${Fmt.ep(e[1], e[2])}${X[k(e)].v ? ` · ${Fmt.plural(X[k(e)].v, 'voto', 'voti')}` : ''}${s.watched[k(e)] ? ' · visto' : ''}</small></span><span class="ep-r">${icon('star')}${fmt1(X[k(e)].r)}</span></button>`).join('')}</div>
+  </section>`;
 }
 
 function seasonsBlock(s, i) {
@@ -598,7 +691,7 @@ V.show = async id => {
       <div>
         <div class="kicker">${esc(STATE_LBL[i.state])}${s.manual ? ' · inserita a mano' : ''}</div>
         <h1>${esc(s.title)}</h1>
-        <div class="meta">${years ? `<b>${esc(years)}</b>` : ''}${s.network ? `<span>${esc(s.network)}</span>` : ''}${s.status ? `<span>${esc(SHOW_STATUS[s.status] || s.status)}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.join(', '))}</span>` : ''}${s.rating ? `<span>${s.tmdb ? 'TMDB' : s.db === 'imdb' ? 'IMDb' : 'TVmaze'} <b>${fmtR(s.rating)}</b></span>` : ''}</div>
+        <div class="meta">${years ? `<b>${esc(years)}</b>` : ''}${s.network ? `<span>${esc(s.network)}</span>` : ''}${s.status ? `<span>${esc(SHOW_STATUS[s.status] || s.status)}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.join(', '))}</span>` : ''}${metaRatings(ratingsOf(s, 's'))}</div>
         <div class="acts">
           ${nx ? `<button class="btn pri" type="button" data-act="markNext" data-id="${sid}">${icon('check')} Segna ${Fmt.ep(nx[1], nx[2])} come visto</button>` : ''}
           <button class="btn ${s.fav ? 'on' : ''}" type="button" data-act="fav" data-t="s" data-id="${sid}" aria-pressed="${s.fav}">${icon('heart')} ${s.fav ? 'Preferita' : 'Preferiti'}</button>
@@ -616,6 +709,7 @@ V.show = async id => {
           <div class="rating-line"><button class="btn" type="button" data-act="extra" data-id="${sid}" data-d="-1" aria-label="Togli un episodio" ${i.total ? '' : 'disabled'}>−</button><span class="val">${Fmt.num(i.total)}</span><button class="btn" type="button" data-act="extra" data-id="${sid}" data-d="1" aria-label="Aggiungi un episodio">+</button>
           <button class="btn" type="button" data-act="relinkShow" data-id="${sid}">${icon('link')} Cerca online</button></div></div>` : seasonsBlock(s, i)}
       ${!s.manual && !i.seasons.length ? emptyBox('Episodi non ancora caricati', 'Premi «Aggiorna episodi» per scaricarli.', `<button class="btn" type="button" data-act="refreshShow" data-id="${sid}">${icon('refresh')} Aggiorna episodi</button>`) : ''}
+      ${!s.manual && i.seasons.length && epxOk(s) ? lazyBox('epx', { id: s.id }) : ''}
       ${peopleSection(s, 'Cast')}
       ${extras}
     </div>
@@ -631,7 +725,10 @@ V.show = async id => {
       </div>
       ${i.extra && !s.manual ? `<p class="mut" style="font-size:13.5px;margin:14px 0 0">Più ${Fmt.plural(i.extra, 'episodio visto', 'episodi visti')} che l'elenco ufficiale non ha (puntate speciali o divise in modo diverso): contano nelle statistiche.</p>` : ''}
       </div>
-      <div class="panel"><h3>Il mio voto</h3><div class="rating-line">${stars(s.myRating || 0, 'rate', ref)}<span class="val">${s.myRating ? fmtR(s.myRating) : ''}</span></div></div>
+      <div class="panel"><h3>Valutazioni</h3><div class="rating-line"><span class="lbl">Il mio voto</span>${stars(s.myRating || 0, 'rate', ref)}<span class="val">${s.myRating ? fmtR(s.myRating) : ''}</span></div>
+        ${ratingsLine(ratingsOf(s, 's'))}
+        ${(() => { const v = Object.values(s.epRate || {}); return v.length ? `<p class="mut ep-avg">Ai suoi episodi hai dato in media <b>${fmtR(Math.round(v.reduce((a, b) => a + b, 0) / v.length * 10) / 10)}</b> su 5 (${Fmt.plural(v.length, 'episodio votato', 'episodi votati')}).</p>` : ''; })()}
+      </div>
       ${listsPanel(ref)}
     </aside>
     <aside class="more">
@@ -692,7 +789,7 @@ V.settings = () => {
         ? `<p>Su iPhone: apri questa pagina con <b>Safari</b>, tocca il tasto <b>Condividi</b> (il quadrato con la freccia) e scegli <b>Aggiungi alla schermata Home</b>.</p>`
         : /^https?:$/.test(location.protocol)
           ? `<p>Su Android: apri il menu di Chrome (⋮) e scegli <b>Installa app</b> o <b>Aggiungi a schermata Home</b>.</p>`
-          : `<p>Sul telefono apri la versione online della Cineteca con Chrome e scegli <b>Installa app</b>. Poi porta qui i dati con Esporta e Importa backup.</p>`;
+          : `<p>Sul telefono apri la versione online della Cineteca con Chrome e scegli <b>Installa app</b>. Per avere lì i tuoi dati, attiva la sincronizzazione qui sopra e premi «Collega un telefono».</p>`;
   const fileBox = {
     unsupported: location.protocol === 'file:'
       ? `<p>Aperta come file dal computer, la Cineteca non può salvarsi da sola su un file: Chrome non lo permette. Funziona invece dalla versione online. Intanto fai un backup ogni tanto e conservalo in OneDrive o Google Drive.</p>`
@@ -712,10 +809,15 @@ V.settings = () => {
        ${LS.missing.length ? `<p class="mut" style="font-size:14px;margin-top:10px">Da sistemare a mano (apri la scheda e premi «Correggi abbinamento»): ${LS.missing.slice(0, 8).map(x => `<a href="#${x.t === 'm' ? 'film' : 'serie'}/${encodeURIComponent(x.item.id)}" class="ul">${esc(x.item.title)}</a>`).join(', ')}${LS.missing.length > 8 ? ` e altri ${LS.missing.length - 8}` : ''}.</p>` : ''}
        ${!LS.running && LS.missing.length ? `<div class="big-acts"><button class="btn" type="button" data-act="linkNow">${icon('refresh')} Riprova ora</button></div>` : ''}
        <details class="keybox"><summary>Chiave di TMDB</summary>${keyRow(false)}</details>`
-    : `<p>Inserisci la tua chiave gratuita di <b>TMDB</b> per avere film, serie e attori di tutto il mondo, in italiano. Senza chiave la Cineteca usa IMDb per i film e TVmaze per le serie.</p>${keyRow(true)}`;
+    : `<p>Inserisci la tua chiave gratuita di <b>TMDB</b> per avere film, serie e attori di tutto il mondo, in italiano. Senza chiave la Cineteca usa IMDb per i film e TVmaze per le serie.</p>${keyRow(true)}
+       <details class="keybox"><summary>Come si ottiene la chiave (gratis, 5 minuti)</summary>
+         <ol class="howto"><li>Crea un account su <a class="ul" href="https://www.themoviedb.org/signup" target="_blank" rel="noopener">themoviedb.org</a> e conferma la mail.</li>
+         <li>Apri la pagina <a class="ul" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Impostazioni → API</a> e richiedi una chiave per uso personale.</li>
+         <li>Copia la <b>Chiave API</b> (32 lettere e numeri) e incollala qui sopra.</li></ol></details>`;
   return `<div class="page">
     <div class="page-h"><div><h1>Impostazioni</h1></div></div>
     <div class="set-grid">
+      <div class="panel" id="syncPanel"><h3>${icon('refresh')} Telefono e computer sincronizzati</h3>${syncBox()}</div>
       <div class="panel"><h3>${icon('save')} Salvataggio automatico</h3>${fileBox}</div>
       <div class="panel"><h3>${icon('download')} Backup</h3>
         <p>Il backup è un file con tutta la Cineteca: serve per portarla sul telefono o su un altro computer, o per stare tranquillo.${lastExport ? ` Ultimo backup: <b>${esc(Fmt.date(lastExport))}</b>.` : ''}</p>
@@ -741,7 +843,7 @@ V.settings = () => {
         <div class="credits">
           <a class="tmdb-logo" href="https://www.themoviedb.org" target="_blank" rel="noopener" aria-label="TMDB"><img src="icons/tmdb.svg" alt="TMDB" width="120" height="16"></a>
           <p>Questo prodotto usa l'API di TMDB ma non è approvato né certificato da TMDB. Dati e immagini di film, serie e persone: <a href="https://www.themoviedb.org" target="_blank" rel="noopener">TMDB</a>. Dove guardarli: <a href="https://www.justwatch.com/it" target="_blank" rel="noopener">JustWatch</a>. Voti IMDb e titoli mancanti: <a href="https://www.stremio.com" target="_blank" rel="noopener">Cinemeta</a>. Alcune serie: <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a> (licenza CC BY-SA). Film importati da Movies FAD e TV Time.</p>
-          <p>App personale: i tuoi dati restano su questo dispositivo e non vengono mandati a nessuno.</p>
+          <p>App personale: i tuoi dati restano su questo dispositivo e, se attivi la sincronizzazione, nel tuo archivio privato su GitHub. Non vengono mandati a nessun altro.</p>
         </div>
       </div>
       <div class="panel"><h3>${icon('trash')} Ricomincia</h3>
@@ -751,6 +853,43 @@ V.settings = () => {
     </div>
   </div>`;
 };
+/** riquadro della sincronizzazione (si ridisegna da solo quando cambia lo stato) */
+function syncBox() {
+  const c = Sync.cfg, st = Sync.state;
+  if (!c) return `<p>Quello che segni sul telefono compare da solo sul computer, e viceversa. I dati passano da un archivio <b>privato</b> sul tuo account GitHub: li vedi solo tu.</p>
+    <div class="big-acts"><button class="btn pri" type="button" data-act="syncSetup">${icon('link')} Attiva la sincronizzazione</button></div>
+    <p class="mut" style="font-size:14px;margin-top:10px">Già attiva su un altro dispositivo? Lì apri Impostazioni, premi «Collega un telefono» e inquadra il codice con la fotocamera. Oppure importa qui un backup fatto lì.</p>`;
+  const t = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const status = st.busy ? '<span class="spin"></span> Sincronizzo…'
+    : st.error ? `<span class="sync-err">${esc(st.error.message)}</span>`
+    : st.at ? `Ultima sincronizzazione alle <b>${t(st.at)}</b>.` : 'In attesa della prima sincronizzazione.';
+  const bad = st.error && ['auth', 'perm', 'missing', 'public'].includes(st.error.kind);
+  return `<p><span class="tag ${st.error && st.error.kind !== 'offline' ? 'warn' : ''}">${icon(st.error && st.error.kind !== 'offline' ? 'x' : 'check')} ${st.error && st.error.kind !== 'offline' ? 'Da sistemare' : 'Attiva'}</span> Archivio privato <b>${esc(c.owner)}/${esc(c.repo)}</b>.</p>
+    <p class="sync-st" aria-live="polite">${status}</p>
+    <div class="big-acts">
+      ${bad ? `<button class="btn pri" type="button" data-act="syncSetup">${icon('link')} Incolla una nuova chiave</button>` : `<button class="btn pri" type="button" data-act="syncNow" ${st.busy ? 'disabled' : ''}>${icon('refresh')} Sincronizza ora</button>`}
+      <button class="btn" type="button" data-act="syncPhone">${icon('tv')} Collega un telefono</button>
+      <button class="btn ghost" type="button" data-act="syncOff">Disattiva</button>
+    </div>
+    <p class="mut" style="font-size:14px;margin-top:10px">Si sincronizza da sola: quando apri l'app, qualche secondo dopo ogni modifica e ogni pochi minuti.</p>`;
+}
+/** passi per attivarla la prima volta */
+function syncSetupBody() {
+  const step = (n, title, body) => `<li class="sstep"><span class="sn">${n}</span><div><b>${title}</b>${body}</div></li>`;
+  return `<ol class="ssteps">
+    ${step(1, 'Crea l\'archivio privato', `<p>Si apre GitHub con tutto già compilato: controlla che sia scelto <b>Private</b> e premi il pulsante verde <b>Create repository</b>.</p>
+      <a class="btn sm" href="${esc(Sync.NEW_REPO_URL)}" target="_blank" rel="noopener">${icon('ext')} Apri GitHub</a>`)}
+    ${step(2, 'Crea la chiave di accesso', `<p>Si apre GitHub con la chiave già compilata. Devi solo:</p>
+      <ul><li>in <b>Repository access</b> scegliere <b>Only select repositories</b> e poi <b>${Sync.REPO_NAME}</b>;</li>
+      <li>controllare che in <b>Permissions</b> ci sia <b>Contents: Read and write</b>;</li>
+      <li>premere <b>Generate token</b> e copiare la chiave (inizia con <code>github_pat_</code>).</li></ul>
+      <a class="btn sm" href="${esc(Sync.NEW_TOKEN_URL)}" target="_blank" rel="noopener">${icon('ext')} Apri GitHub</a>`)}
+    ${step(3, 'Incolla qui la chiave', `<div class="keyrow"><input class="field" id="ghTok" type="password" placeholder="github_pat_…" autocomplete="off" spellcheck="false" aria-label="Chiave di GitHub"><button class="btn pri" type="button" id="ghGo">Collega</button></div>
+      <p class="sync-msg" id="ghMsg" role="status"></p>`)}
+  </ol>
+  <p class="mut" style="font-size:13.5px;margin:6px 0 0">La chiave resta solo sui tuoi dispositivi e può usare soltanto quell'archivio. Non condividerla.</p>`;
+}
+
 Lazy.snaps = {
   key: () => 'local:snaps', ttl: 0,
   fetch: () => Store.snapList(),
@@ -765,6 +904,8 @@ V.more = () => {
   return `<div class="page">
   <div class="page-h"><div><h1>Altro</h1></div></div>
   <div class="more-links">
+    ${link('#stasera', 'shuffle', 'Cosa guardo stasera?', 'Una proposta su misura: un film, un episodio o un classico da rivedere')}
+    ${link('#diario', 'history', 'Diario', 'Tutto quello che hai visto, giorno per giorno')}
     ${link('#calendario', 'cal', 'Calendario', up ? `${Fmt.plural(up, 'episodio esce', 'episodi escono')} questa settimana` : 'Le prossime uscite delle tue serie')}
     ${link('#stats', 'chart', 'Statistiche', 'Tutto quello che hai visto, in numeri')}
     ${link('#impostazioni', 'gear', 'Impostazioni e backup', 'Salvataggio, copie di sicurezza, tema')}

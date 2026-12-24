@@ -18,7 +18,7 @@ const API = (() => {
   const timg = (path, size) => path ? TIMG + size + path : null;
   /** immagine da un percorso di TMDB ('/abc.jpg') o da un indirizzo completo */
   const img = (p, size = 'w185') => !p ? null : /^https?:/.test(p) ? p : TIMG + size + p;
-  const META_V = 2;
+  const META_V = 3; // 3: numero di voti TMDB, voto IMDb delle serie, anno di TMDB
 /** generi sempre in italiano, qualunque sia la fonte (TMDB, Cinemeta, TVmaze) */
 const GENRES_IT = {
   'televisione film': 'Film TV', 'TV Movie': 'Film TV', Action: 'Azione', Adventure: 'Avventura', Animation: 'Animazione', Comedy: 'Commedia',
@@ -144,6 +144,7 @@ const genresIt = list => [...new Set((list || []).map(g => {
       cast: (d.credits?.cast || []).slice(0, 12).map(c => c.name),
       plot: d.overview || '',
       tmdbRating: d.vote_count ? Math.round(d.vote_average * 10) / 10 : null,
+      tmdbVotes: d.vote_count || 0,
       country: (d.production_countries || []).map(c => nameOf(REGIONS, c.iso_3166_1)).join(', '),
       trailer: trailerOf(d),
       released: (itDate || d.release_date || '').slice(0, 10) || null,
@@ -305,6 +306,7 @@ const genresIt = list => [...new Set((list || []).map(g => {
       runtime: (d.episode_run_time || [])[0] || d.last_episode_to_air?.runtime || d.next_episode_to_air?.runtime || null,
       summary: d.overview || '',
       rating: d.vote_count ? Math.round(d.vote_average * 10) / 10 : null,
+      votes: d.vote_count || 0,
       premiered: d.first_air_date || null,
       ended: status === 'Ended' ? (d.last_air_date || null) : null,
       people: {
@@ -338,6 +340,7 @@ const genresIt = list => [...new Set((list || []).map(g => {
     const t = await tvTmdb(id);
     if (!t || !t.show.imdb) return t;
     const c = await seriesCinemeta(t.show.imdb).catch(() => null);
+    t.show.imdbRating = c?.show.imdbRating || null;
     const n = l => l.filter(e => e[1] > 0).length;
     if (c && n(c.episodes) >= Math.max(n(t.episodes) * 1.25, n(t.episodes) + 10)) {
       return { show: { ...t.show, db: 'imdb', runtime: t.show.runtime || c.show.runtime }, episodes: c.episodes };
@@ -357,7 +360,7 @@ const genresIt = list => [...new Set((list || []).map(g => {
         poster: posterUrl(imdb), posterHi: posterUrl(imdb, 'large'),
         background: m.background ? backdropUrl(imdb) : null,
         genres: genresIt(m.genres || m.genre), status, network: '', country: m.country || '', language: '',
-        runtime, summary: m.description || '', rating: parseFloat(m.imdbRating) || null,
+        runtime, summary: m.description || '', rating: parseFloat(m.imdbRating) || null, imdbRating: parseFloat(m.imdbRating) || null,
         premiered: (m.released || '').slice(0, 10) || null, ended: null,
       },
       episodes: (m.videos || []).filter(v => v.season > 0 && v.episode != null)
@@ -440,6 +443,7 @@ const genresIt = list => [...new Set((list || []).map(g => {
   async function showTvmaze(id) {
     const s = await tm(`/shows/${id}?embed[]=episodes&embed[]=images&embed[]=cast`);
     if (!s) return null;
+    const imdbR = s.externals?.imdb ? await imdbRating(s.externals.imdb, null, 'series').catch(() => null) : null;
     const imgs = s._embedded?.images || [];
     const bg = imgs.find(i => i.type === 'background' && i.main) || imgs.find(i => i.type === 'background');
     const net = s.network || s.webChannel || {};
@@ -451,7 +455,7 @@ const genresIt = list => [...new Set((list || []).map(g => {
         poster: s.image?.medium || null, posterHi: s.image?.original || null,
         background: bg ? (bg.resolutions.medium?.url || bg.resolutions.original?.url) : null,
         genres: genresIt(s.genres), status: s.status, network: net.name || '', country: net.country?.name || '',
-        language: s.language || '', runtime: rt, summary: stripHtml(s.summary), rating: s.rating?.average || null,
+        language: s.language || '', runtime: rt, summary: stripHtml(s.summary), rating: s.rating?.average || null, imdbRating: imdbR,
         premiered: s.premiered || null, ended: s.ended || null,
         people: { cast: (s._embedded?.cast || []).slice(0, 15).map(c => [null, c.person?.name || '', c.character?.name || '', c.person?.image?.medium || '']), crew: [] },
         metaV: META_V,
@@ -469,9 +473,72 @@ const genresIt = list => [...new Set((list || []).map(g => {
     if (!d) return t;
     if (!d.overview) d.overview = (await tmdb(`/tv/${tmdbId}`, { language: 'en-US' }).catch(() => null))?.overview || '';
     const show = normTv(d);
-    for (const k of ['status', 'premiered', 'ended', 'runtime', 'tvdb', 'imdb']) show[k] = t.show[k] ?? show[k];
+    for (const k of ['status', 'premiered', 'ended', 'runtime', 'tvdb', 'imdb', 'imdbRating']) show[k] = t.show[k] ?? show[k];
     show.id = t.show.id; show.db = 'tvmaze';
     return { show, episodes: t.episodes };
+  }
+
+  /* ---------- dettagli degli episodi (voto, trama, immagine), per numero «stagione x episodio».
+     Dalla stessa fonte degli episodi della serie: TVmaze, IMDb (Cinemeta) o TMDB. */
+  /** tutti gli episodi di una serie TMDB (20 stagioni per richiesta) */
+  async function tmdbAllEpisodes(id) {
+    const d = await tmdb(`/tv/${id}`);
+    if (!d) throw new Error('offline');
+    const nums = (d.seasons || []).map(x => x.season_number).filter(n => n > 0);
+    const all = [];
+    for (let i = 0; i < nums.length; i += 20) {
+      const g = nums.slice(i, i + 20);
+      const part = await tmdb(`/tv/${id}`, { append_to_response: g.map(n => 'season/' + n).join(',') }).catch(() => null);
+      for (const n of g) all.push(...(part?.['season/' + n]?.episodes || []));
+    }
+    return all;
+  }
+  const tmdbEp = e => ({ r: e.vote_count ? Math.round(e.vote_average * 10) / 10 : null, v: e.vote_count || 0, ov: e.overview || '', st: e.still_path ? timg(e.still_path, 'w300') : '', src: 'TMDB' });
+  /** voti, trama e immagine di ogni episodio: mappa "SxE" -> { r: voto su 10, v: numero di voti, ov: trama, st: immagine, src } */
+  async function episodeDetails(s) {
+    const out = {};
+    const put = (sn, en, x) => { if (sn > 0 && en != null) out[sn + 'x' + en] = x; };
+    const mix = (k, t) => { // aggiunge il voto TMDB a un episodio già trovato altrove (e la trama in italiano, se c'è)
+      const o = out[k]; if (!o) return;
+      if (t.r != null) { o.r = t.r; o.v = t.v; o.src = 'TMDB'; }
+      if (t.ov) o.ov = t.ov;
+      o.st ||= t.st;
+    };
+    if (s.db === 'tvmaze' && /^\d+$/.test(String(s.id))) {
+      const list = await tm(`/shows/${s.id}/episodes`);
+      if (!list) throw new Error('offline');
+      for (const e of list) put(e.season, e.number, { r: e.rating?.average || null, v: 0, ov: stripHtml(e.summary || ''), st: e.image?.medium || '', src: e.rating?.average ? 'TVmaze' : '' });
+      // la numerazione di TVmaze e di TMDB può essere diversa: abbino gli episodi per data di uscita
+      if (s.tmdb && key) {
+        try {
+          const te = (await tmdbAllEpisodes(s.tmdb)).filter(e => e.season_number > 0);
+          const byDate = (arr, d) => { const m = new Map(); for (const x of arr) { const k = d(x); if (k) (m.get(k) || m.set(k, []).get(k)).push(x); } return m; };
+          const A = byDate(list.filter(e => e.season > 0 && e.number != null), e => e.airdate);
+          const B = byDate(te, e => e.air_date);
+          let hit = 0;
+          for (const [d, a] of A) { const b = B.get(d); if (!b || b.length !== a.length) continue;
+            a.forEach((e, i) => { mix(e.season + 'x' + e.number, tmdbEp(b[i])); hit++; }); }
+          // nessuna data in comune ma stesse stagioni con lo stesso numero di episodi: abbino per numero
+          if (!hit) {
+            const cnt = arr => arr.reduce((m, [sn]) => (m[sn] = (m[sn] || 0) + 1, m), {});
+            const ca = cnt(list.filter(e => e.season > 0 && e.number != null).map(e => [e.season])), cb = cnt(te.map(e => [e.season_number]));
+            if (JSON.stringify(ca) === JSON.stringify(cb)) for (const e of te) mix(e.season_number + 'x' + e.episode_number, tmdbEp(e));
+          }
+        } catch (e) { /* restano i dati di TVmaze */ }
+      }
+      return out;
+    }
+    if (s.db === 'imdb' && s.imdb) {
+      const d = await getJson(`${CM}/meta/series/${s.imdb}.json`);
+      if (!d?.meta) throw new Error('offline');
+      for (const v of d.meta.videos || []) put(v.season, v.episode ?? v.number, { r: null, v: 0, ov: v.overview || v.description || '', st: v.thumbnail || '', src: '' });
+      // i voti da TMDB, con la stessa numerazione
+      if (s.tmdb && key) { try { for (const e of await tmdbAllEpisodes(s.tmdb)) mix(e.season_number + 'x' + e.episode_number, tmdbEp(e)); } catch (e) { /* solo IMDb */ } }
+      return out;
+    }
+    if (!s.tmdb || !key) return out;
+    for (const e of await tmdbAllEpisodes(s.tmdb)) put(e.season_number, e.episode_number, tmdbEp(e));
+    return out;
   }
 
   /* ---------- dove guardarlo (in Italia, dati JustWatch) e titoli consigliati */
@@ -548,7 +615,7 @@ const genresIt = list => [...new Set((list || []).map(g => {
   }
 
   return {
-    hasKey, getKey, setKey, testKey, img, META_V, genresIt,
+    hasKey, getKey, setKey, testKey, img, META_V, genresIt, episodeDetails, findImdb: id => find(id, 'imdb_id'),
     searchMovies, searchMoviesImdb, movieById, matchMovie,
     searchShows, searchShowsImdb, showById, showHybrid, matchShow,
     extras, searchPeople, person, collection,

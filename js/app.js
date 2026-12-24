@@ -9,11 +9,13 @@
     { r: 'serie', l: 'Serie', i: 'tv' },
     { r: 'liste', l: 'Liste', i: 'list' },
     { r: 'calendario', l: 'Calendario', i: 'cal' },
+    { r: 'stasera', l: 'Cosa guardo?', i: 'shuffle' },
+    { r: 'diario', l: 'Diario', i: 'history' },
     { r: 'stats', l: 'Statistiche', i: 'chart' },
     { r: 'impostazioni', l: 'Impostazioni', i: 'gear' },
   ];
   const TABS = ['home', 'film', 'serie', 'liste', 'altro'];
-  const PARENT = { lista: 'liste', raccolta: 'liste', raccolte: 'liste', altro: 'altro' };
+  const PARENT = { lista: 'liste', raccolta: 'liste', raccolte: 'liste', altro: 'altro', diario: 'altro', stasera: 'altro' };
 
   /* ---------------------------------------------------------- router */
   let renderSeq = 0, currentRoute = '', pendingRender = false;
@@ -34,7 +36,7 @@
     else if (name === 'persona' && arg) fn = () => V.person(arg);
     else if (name === 'raccolte' && arg) fn = () => V.groups(arg);
     else if (name === 'raccolta' && arg) { const [kind, ...k] = arg.split('/'); fn = () => V.group(kind, k.join('/')); }
-    else fn = { home: V.home, film: V.movies, serie: V.shows, calendario: V.calendar, stats: V.stats, liste: V.lists, impostazioni: V.settings, altro: V.more }[name] || V.home;
+    else fn = { home: V.home, film: V.movies, serie: V.shows, calendario: V.calendar, stats: V.stats, liste: V.lists, impostazioni: V.settings, altro: V.more, diario: V.diary, stasera: V.tonight }[name] || V.home;
     const seq = ++renderSeq;
     const y = window.scrollY;
     const route = location.hash;
@@ -88,7 +90,7 @@
     $('.add-btn .i-plus').replaceWith(document.createRange().createContextualFragment(icon('plus')));
   }
   function updateNav(name) {
-    const tabName = ['stats', 'calendario', 'impostazioni'].includes(name) ? 'altro' : name;
+    const tabName = ['stats', 'calendario', 'impostazioni', 'diario', 'stasera'].includes(name) ? 'altro' : name;
     $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === name));
     $$('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.r === tabName));
     const ms = Store.movies(), today = todayStr(), wk = addDays(today, 7);
@@ -109,6 +111,10 @@
     else if (F.state === 'ok') html = `<div class="save"><span class="dot ok"></span>Salvato su file${F.lastWrite ? ` · ${t(F.lastWrite)}` : ''}</div>`;
     else if (F.state === 'perm') html = `<a class="save" href="#impostazioni"><span class="dot warn"></span>Salvataggio su file in pausa</a>`;
     else html = `<a class="save" href="#impostazioni"><span class="dot"></span>Salvato nel browser${ss.at ? ` · ${t(ss.at)}` : ''}</a>`;
+    if (Sync.cfg) {
+      const st = Sync.state, err = st.error && st.error.kind !== 'offline';
+      html += `<a class="save" href="#impostazioni">${st.busy ? '<span class="spin"></span>Sincronizzo…' : err ? '<span class="dot warn"></span>Sincronizzazione da sistemare' : `<span class="dot ${st.at ? 'ok' : ''}"></span>${st.at ? `Sincronizzato · ${t(st.at)}` : st.error ? 'Sincronizzo appena c\'è rete' : 'Sincronizzazione attiva'}`}</a>`;
+    }
     $('#sideFoot').innerHTML = html;
   }
   let linkProg = null; // { done, total } mentre collego la libreria a TMDB
@@ -121,6 +127,8 @@
     } else if (linkProg) {
       const pct = linkProg.total ? Math.round(linkProg.done / linkProg.total * 100) : 0;
       html = `<div class="banner"><span class="spin"></span><span>Preparo la tua Cineteca con titoli, trame ed episodi in italiano… <b>${pct}%</b></span></div>`;
+    } else if (Sync.cfg && Sync.state.error && ['auth', 'perm', 'missing', 'public'].includes(Sync.state.error.kind) && parseHash().name !== 'impostazioni') {
+      html = `<div class="banner warn">${icon('refresh')}<span><b>La sincronizzazione è ferma.</b> ${esc(Sync.state.error.message)}</span><a class="btn sm pri" href="#impostazioni">Sistema</a></div>`;
     } else if (F.state === 'perm') {
       html = `<div class="banner">${icon('save')}<span>Il salvataggio automatico su <b>${esc(F.name)}</b> è in pausa.</span><button class="btn sm pri" type="button" data-act="regrant">Riattiva</button></div>`;
     }
@@ -360,6 +368,29 @@
     // serie
     markNext: el => Store.markNext(el.dataset.id),
     toggleEp: el => { const s = Store.show(el.dataset.id); Store.toggleEp(s.id, el.dataset.k, !s.watched[el.dataset.k]); },
+    /* scheda di un episodio: immagine, trama, voti, il tuo voto, visto/non visto */
+    openEp: async el => {
+      const s = Store.show(el.dataset.id), k = el.dataset.k;
+      if (!s) return;
+      const e = Store.info(s).reg.find(x => x[1] + 'x' + x[2] === k);
+      if (!e) return;
+      let X = DB.peek('epx:' + s.id);
+      const body = loading => epSheet(Store.show(s.id) || s, e, X?.[k], loading);
+      let box = null;
+      dialog({ title: s.title, body: body(X === undefined && epxOk(s)), actions: [], onOpen(b) {
+        box = b;
+        b.addEventListener('click', ev => {
+          if (!ev.target.closest('[data-epw]')) return;
+          const cur = Store.show(s.id);
+          Store.toggleEp(cur.id, k, !cur.watched[k]);
+          $('.dlg-b', b).innerHTML = body(false);
+        });
+      } });
+      if (X === undefined && epxOk(s)) {
+        X = await DB.cached('epx:' + s.id, 7 * 864e5, () => API.episodeDetails(s)).catch(() => null);
+        if (box?.isConnected) $('.dlg-b', box).innerHTML = body(false);
+      }
+    },
     upTo: el => Store.markUpTo(el.dataset.id, el.dataset.k),
     markSeason: el => Store.markSeason(el.dataset.id, +el.dataset.s, el.dataset.on === '1'),
     markAll: async el => {
@@ -424,6 +455,12 @@
       render({ keepScroll: true });
     },
 
+    // diario e «cosa guardo stasera?»
+    diaryF: el => { UIS.diary.f = el.dataset.v; UIS.diary.n = 40; saveUIS(); render({ keepScroll: true }); },
+    diaryMore: () => { UIS.diary.n += 60; saveUIS(); render({ keepScroll: true }); },
+    tonightSrc: el => { UIS.tonight.src = el.dataset.v; saveUIS(); render({ keepScroll: true }); },
+    tonightNext: el => { el.disabled = true; Tonight.cur = null; Tonight.key = ''; render({ keepScroll: true }); },
+
     // statistiche
     statYear: el => { UIS.stats.year = +el.dataset.k; saveUIS(); render({ keepScroll: true }); },
     statMetric: el => { UIS.stats.metric = el.dataset.v; saveUIS(); render({ keepScroll: true }); },
@@ -456,6 +493,25 @@
       done('Backup salvato nella cartella Download');
     },
     importJson: () => $('#importFile').click(),
+    syncSetup: () => syncSetup(),
+    syncNow: () => Sync.now({ loud: true }).then(ok => { if (ok) toast('Sincronizzato'); }),
+    syncPhone: () => {
+      const link = Sync.phoneLink();
+      if (!link) return;
+      dialog({
+        title: 'Collega un telefono',
+        body: `<div class="qr-box">${QR.svg(link, { ecl: 'L', label: 'Codice QR per collegare il telefono' })}</div>
+          <ol class="qr-steps"><li>Sul telefono apri la <b>fotocamera</b> e inquadra il codice.</li><li>Tocca il link che compare: si apre la Cineteca e ti chiede di collegarla.</li><li>I tuoi dati arrivano da soli. Poi, dal menu di Chrome (⋮), scegli <b>Installa app</b>.</li></ol>
+          <p class="mut" style="font-size:13.5px;margin:8px 0 0">Il codice contiene la chiave del tuo archivio: non mostrarlo ad altri. In alternativa puoi importare sul telefono un backup fatto qui, che contiene anche il collegamento.</p>`,
+        actions: [{ label: 'Fatto', value: null, primary: true }],
+      });
+    },
+    syncOff: async () => {
+      if (!(await confirmBox('Disattivare la sincronizzazione?', 'Questo dispositivo smette di sincronizzarsi. I dati restano qui e nell\'archivio su GitHub: puoi riattivarla quando vuoi.', { ok: 'Disattiva' }))) return;
+      await Sync.disconnect();
+      toast('Sincronizzazione disattivata');
+      renderSideFoot(); render({ keepScroll: true });
+    },
     theme: el => { try { localStorage.setItem('cineteca.theme', el.dataset.v); } catch (e) { /* */ } applyTheme(); render({ keepScroll: true }); },
     manualMovie: async () => {
       const r = await dialog({
@@ -494,6 +550,43 @@
     },
   };
 
+  /* ---------------------------------------------------------- sincronizzazione */
+  function syncSetup() {
+    return dialog({
+      title: 'Attiva la sincronizzazione', wide: true, body: syncSetupBody(), actions: [{ label: 'Chiudi', value: null }],
+      onOpen: (box, close) => {
+        const go = $('#ghGo', box), inp = $('#ghTok', box), msg = $('#ghMsg', box);
+        const run = async () => {
+          if (!inp.value.trim()) { inp.focus(); return; }
+          go.disabled = true; go.innerHTML = '<span class="spin"></span> Controllo…';
+          msg.className = 'sync-msg'; msg.textContent = '';
+          try {
+            const c = await Sync.connect(inp.value);
+            close(true);
+            toast(`Sincronizzazione attiva con ${c.owner}/${c.repo}`);
+            render({ keepScroll: true }); renderSideFoot();
+          } catch (e) {
+            msg.className = 'sync-msg err'; msg.textContent = e.message || 'Non è stato possibile collegarsi.';
+            go.disabled = false; go.textContent = 'Collega';
+          }
+        };
+        go.onclick = run;
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); run(); } });
+      },
+    });
+  }
+  /** aperta dal codice QR: #collega=<chiave>~<utente>~<archivio> */
+  async function linkFromHash(c) {
+    const ok = await confirmBox('Collegare questo dispositivo?', `La Cineteca si sincronizzerà con l'archivio privato «${c.owner}/${c.repo}» su GitHub: i film, le serie e le liste di qui e dell'altro dispositivo verranno uniti. Collega solo un codice che hai creato tu.`, { ok: 'Collega' });
+    if (!ok) return;
+    toast('Collego e scarico i tuoi dati…');
+    try {
+      await Sync.connect(c.token, { owner: c.owner, repo: c.repo });
+      toast('Fatto: questo dispositivo è sincronizzato');
+      render({ keepScroll: true }); renderSideFoot();
+    } catch (e) { toast(e.message || 'Collegamento non riuscito', { ms: 9000 }); }
+  }
+
   /* ---------------------------------------------------------- eventi */
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-act]');
@@ -517,14 +610,24 @@
     const r = st.getBoundingClientRect();
     return +st.dataset.v - (e.clientX - r.left < r.width / 2 ? .5 : 0);
   };
+  // riferimenti: m:<film>, s:<serie>, e:<serie>:<stagione>x<episodio>
+  const rateRef = ref => { const [t, ...r] = ref.split(':'); const k = t === 'e' ? r.pop() : null; return { t, id: r.join(':'), k }; };
+  const rateGet = ref => {
+    const x = rateRef(ref);
+    if (x.t === 'e') return Store.show(x.id)?.epRate?.[x.k] || 0;
+    return (x.t === 'm' ? Store.movie(x.id)?.rating : Store.show(x.id)?.myRating) || 0;
+  };
+  const rateSet = (el, v) => {
+    const ref = el.dataset.id, x = rateRef(ref);
+    if (x.t === 'e') Store.setEpRating(x.id, x.k, v); else Store.setRating(x.t, x.id, v);
+    if (el.closest('#dlg')) el.outerHTML = stars(v, 'rate', ref); // la finestra non si ridisegna da sola
+  };
   document.addEventListener('click', e => {
     const s = e.target.closest('.stars.edit');
     if (!s) return;
     const v = starVal(e, s);
     if (v == null) return;
-    const [t, ...id] = s.dataset.id.split(':');
-    const cur = t === 'm' ? Store.movie(id.join(':')).rating : Store.show(id.join(':')).myRating;
-    Store.setRating(t, id.join(':'), cur === v ? 0 : v);
+    rateSet(s, rateGet(s.dataset.id) === v ? 0 : v);
   }, true);
   document.addEventListener('mousemove', e => {
     const s = e.target.closest('.stars.edit');
@@ -540,11 +643,10 @@
     const s = e.target.closest?.('.stars.edit');
     if (!s || !['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
-    const [t, ...id] = s.dataset.id.split(':');
-    const cur = (t === 'm' ? Store.movie(id.join(':')).rating : Store.show(id.join(':')).myRating) || 0;
-    const v = Math.max(0, Math.min(5, cur + (/Right|Up/.test(e.key) ? .5 : -.5)));
-    Store.setRating(t, id.join(':'), v);
-    requestAnimationFrame(() => $('.stars.edit')?.focus());
+    const ref = s.dataset.id;
+    const v = Math.max(0, Math.min(5, rateGet(ref) + (/Right|Up/.test(e.key) ? .5 : -.5)));
+    rateSet(s, v);
+    requestAnimationFrame(() => document.querySelector(`.stars.edit[data-id="${CSS.escape(ref)}"]`)?.focus());
   });
 
   // immagini che non si caricano: prima il ripiego (data-fb), poi il segnaposto
@@ -578,6 +680,7 @@
   document.addEventListener('change', async e => {
     const t = e.target;
     if (t.dataset.f && t.tagName === 'SELECT') applyFilter(t);
+    if (t.dataset.actChange === 'tonightLen') { UIS.tonight.len = +t.value; saveUIS(); render({ keepScroll: true }); }
     if (t.dataset.notes) { const [k, ...id] = t.dataset.notes.split(':'); Store.setNotes(k, id.join(':'), t.value); }
     if (t.id === 'importFile' && t.files[0]) {
       try {
@@ -587,6 +690,7 @@
         if (empty || await confirmBox('Importare il backup?', `Il backup contiene ${L.movies?.length ?? 0} film e ${L.shows?.length ?? 0} serie e sostituirà i dati attuali.`, { ok: 'Importa' })) {
           await Store.importData(obj);
           location.hash = '#home';
+          if (Sync.cfg) Sync.now({ loud: true });
           runLink().then(() => Store.upgradeMeta()).then(() => Store.refreshStale({ force: false })).catch(() => {});
         }
       } catch (err) { toast(err.message || 'File non valido'); }
@@ -629,6 +733,12 @@
 
   /* ---------------------------------------------------------- avvio */
   (async function boot() {
+    const qrLink = Sync.parseLink(location.hash);
+    // titolo condiviso da un'altra app (Android: Condividi → Cineteca)
+    const sp = new URLSearchParams(location.search);
+    const shared = ['title', 'text', 'url'].map(k => sp.get(k)).filter(Boolean).join(' ');
+    if (shared) history.replaceState(null, '', location.pathname + '#home');
+    if (qrLink || location.hash.startsWith('#collega=')) history.replaceState(null, '', location.pathname + location.search + '#home');
     renderNav();
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
     navigator.storage?.persist?.().catch(() => {});
@@ -654,6 +764,14 @@
     renderBanner();
     renderSideFoot();
     if (DB.File.state === 'ok') Store.flush();
+    Sync.on(() => {
+      renderSideFoot(); renderBanner();
+      const p = $('#syncPanel');
+      if (p && !p.contains(document.activeElement)) p.innerHTML = `<h3>${icon('refresh')} Telefono e computer sincronizzati</h3>${syncBox()}`;
+    });
+    Sync.init();
+    if (qrLink) setTimeout(() => linkFromHash(qrLink), 300);
+    if (shared) setTimeout(() => openShared(shared), 200);
     // in sottofondo: le serie in onda (una volta al giorno), poi i dati dei film (una volta al mese);
     // prima, una volta sola, collega a TMDB i titoli che non lo sono ancora
     setTimeout(async () => {

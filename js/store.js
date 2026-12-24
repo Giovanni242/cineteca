@@ -13,8 +13,8 @@ const Store = (() => {
   const undoStack = [];
   const subs = new Set(), saveSubs = new Set();
 
-  const MOVIE_META = ['imdb', 'tmdb', 'tmdbTv', 'db', 'tmdbRating', 'title', 'year', 'poster', 'background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'country', 'trailer', 'released', 'people', 'coll', 'studios', 'kw', 'orig', 'lang', 'metaV'];
-  const SHOW_META = ['tmdb', 'db', 'tvdb', 'imdb', 'title', 'year', 'poster', 'posterHi', 'background', 'genres', 'status', 'network', 'country', 'language', 'runtime', 'summary', 'rating', 'premiered', 'ended', 'people', 'kw', 'metaV'];
+  const MOVIE_META = ['imdb', 'tmdb', 'tmdbTv', 'db', 'tmdbRating', 'tmdbVotes', 'title', 'year', 'poster', 'background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'country', 'trailer', 'released', 'people', 'coll', 'studios', 'kw', 'orig', 'lang', 'metaV'];
+  const SHOW_META = ['tmdb', 'db', 'tvdb', 'imdb', 'title', 'year', 'poster', 'posterHi', 'background', 'genres', 'status', 'network', 'country', 'language', 'runtime', 'summary', 'rating', 'votes', 'imdbRating', 'premiered', 'ended', 'people', 'kw', 'metaV'];
 
   const on = fn => subs.add(fn);
   const onSave = fn => saveSubs.add(fn);
@@ -221,7 +221,7 @@ const Store = (() => {
      I dati dei film vengono riletti una volta al mese, pochi alla volta, e quando apri la scheda.
      Da TMDB arrivano titolo, trama e generi in italiano; senza chiave si usa Cinemeta (IMDb),
      ma solo se descrive davvero lo stesso film. */
-  const MOVIE_FRESH = ['background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'tmdbRating', 'country', 'trailer', 'released', 'people', 'coll', 'studios', 'kw', 'orig', 'lang', 'metaV'];
+  const MOVIE_FRESH = ['background', 'logo', 'genres', 'runtime', 'director', 'cast', 'plot', 'imdbRating', 'tmdbRating', 'tmdbVotes', 'country', 'trailer', 'released', 'people', 'coll', 'studios', 'kw', 'orig', 'lang', 'metaV'];
   const MONTH = 30 * 864e5;
   const has = v => v != null && v !== '' && (!Array.isArray(v) || v.length > 0);
   function applyMovieData(m, d) {
@@ -234,7 +234,7 @@ const Store = (() => {
       if (d.title) m.title = d.title;
       if (d.poster) m.poster = d.poster;
       if (!m.imdb && d.imdb) m.imdb = d.imdb;
-      if (d.year && (!m.year || !m.watched.length)) m.year = d.year;
+      if (d.year) m.year = d.year; // l'anno di TMDB è più affidabile di quello importato
       m.aka = [...new Set([...(m.aka || []), old, ...(d.aka || [])])].filter(a => a && a !== m.title);
     } else {
       if (!sameWork(m, d)) return;
@@ -254,25 +254,29 @@ const Store = (() => {
     return got.length;
   }
   /** una volta sola: scarica i dati nuovi (cast con le foto, saga, temi) di tutti i film e le serie collegati */
-  let upgrading = false;
+  let upgrading = false, upgradeAgain = false;
   async function upgradeMeta() {
-    if (upgrading || !API.hasKey()) return 0;
-    upgrading = true;
+    if (!API.hasKey()) return 0;
+    if (upgrading) { upgradeAgain = true; return 0; }
+    upgrading = true; upgradeAgain = false;
     let n = 0;
     try {
-      const recent = m => m.upTry && Date.now() - new Date(m.upTry) < 7 * 864e5;
+      // un tentativo fallito vale una settimana, ma solo per la versione attuale dei dati
+      const recent = m => m.upTry && m.upV === API.META_V && Date.now() - new Date(m.upTry) < 7 * 864e5;
+      const tried = m => { m.upTry = nowIso(); m.upV = API.META_V; };
       const old = () => lib.movies.filter(m => m.db === 'tmdb' && (m.metaV || 0) < API.META_V && !recent(m));
       for (let list = old().slice(0, 40); list.length; list = old().slice(0, 40)) {
         const got = await fetchMeta(list);
         if (!got) break; // offline: riprovo al prossimo avvio
-        for (const m of list) if ((m.metaV || 0) < API.META_V) m.upTry = nowIso(); // TMDB non risponde per questo film: non insisto
+        for (const m of list) if ((m.metaV || 0) < API.META_V) tried(m); // TMDB non risponde per questo film: non insisto
         n += got;
       }
       for (const s of lib.shows.filter(x => !x.manual && (x.metaV || 0) < API.META_V && !recent(x))) {
-        s.upTry = nowIso();
-        try { if (await refreshShow(s.id)) n++; } catch (e) { /* riprovo la prossima volta */ }
+        tried(s);
+        try { if (await refreshShow(s.id)) { n++; delete s.upTry; delete s.upV; } } catch (e) { /* riprovo la prossima volta */ }
       }
     } finally { upgrading = false; }
+    if (upgradeAgain) n += await upgradeMeta();
     return n;
   }
   let refreshingM = false;
@@ -568,6 +572,16 @@ const Store = (() => {
     const it = type === 'm' ? movie(id) : show(id);
     commit(v ? `Voto: ${String(v).replace('.', ',')} su 5` : 'Voto rimosso', () => { if (type === 'm') it.rating = v || null; else it.myRating = v || null; });
   }
+  /** il tuo voto a un episodio (mezze stelle); 0 lo toglie */
+  function setEpRating(showId, k, v) {
+    const s = show(showId);
+    if (!s) return;
+    commit(v ? `Voto all'episodio: ${String(v).replace('.', ',')}` : 'Voto all\'episodio tolto', () => {
+      s.epRate ||= {};
+      if (v) s.epRate[k] = v; else delete s.epRate[k];
+      if (!Object.keys(s.epRate).length) delete s.epRate;
+    }, { undo: false });
+  }
   function toggleFav(type, id) {
     const it = type === 'm' ? movie(id) : show(id);
     commit(it.fav ? 'Tolto dai preferiti' : 'Aggiunto ai preferiti', () => { it.fav = !it.fav; });
@@ -770,7 +784,7 @@ const Store = (() => {
   /* ---------------------------------------------------------- copie di sicurezza automatiche
      Nel browser restano alcune copie della libreria: una al giorno e una prima di ogni operazione
      importante (importare un backup, cancellare tutto, ripristinare). Si possono ripristinare da Impostazioni. */
-  const SNAP_REASON = { auto: 'Copia del giorno', import: 'Prima di importare un backup', restore: 'Prima di un ripristino', link: 'Prima del collegamento a TMDB', reset: 'Prima di cancellare tutto' };
+  const SNAP_REASON = { auto: 'Copia del giorno', import: 'Prima di importare un backup', restore: 'Prima di un ripristino', link: 'Prima del collegamento a TMDB', reset: 'Prima di cancellare tutto', sync: 'Prima di una sincronizzazione' };
   const snapList = async () => (await DB.get('snapidx').catch(() => null)) || [];
   async function snapshot(reason) {
     if (!lib || (!lib.movies.length && !lib.shows.length)) return;
@@ -797,14 +811,53 @@ const Store = (() => {
     const L = await DB.get(k);
     if (!L || !Array.isArray(L.movies)) throw new Error('Copia non trovata');
     await snapshot('restore');
+    await window.Sync?.forgetBase(); // alla prossima sincronizzazione unisco, senza togliere niente dall'altro dispositivo
     commit(`Ripristinata la copia: ${Fmt.plural(L.movies.length, 'film', 'film')} e ${Fmt.plural(L.shows.length, 'serie', 'serie')}`, () => { lib = L; migrate(); });
+  }
+
+  /* ---------------------------------------------------------- sincronizzazione tra dispositivi
+     Nel file condiviso vanno solo i dati tuoi (stato, visioni, episodi visti, voti, note, preferiti, liste)
+     più quello che serve a riconoscere il titolo: trame, attori, generi... ogni dispositivo li riscarica da TMDB. */
+  const SYNC_ID = new Set(['id', 'db', 'tmdb', 'tmdbTv', 'imdb', 'tvdb', 'title', 'year', 'poster', 'manual']);
+  const NO_SYNC_ALWAYS = new Set(['metaAt', 'upTry', 'upV', 'epsFetchedAt', 'tmdbTry', 'tmdbWhy', 'linkV']);
+  // attenzione: per i film «status» (visto / da vedere) e «rating» (le tue stelle) sono dati tuoi, per le serie no
+  const NO_SYNC = {
+    m: new Set([...MOVIE_META, ...NO_SYNC_ALWAYS].filter(k => !SYNC_ID.has(k))),
+    s: new Set([...SHOW_META, ...NO_SYNC_ALWAYS].filter(k => !SYNC_ID.has(k))),
+  };
+  const isManualItem = x => !!x.manual || !x.db; // inserito a mano: non c'è da dove riscaricarlo, va tutto
+  const synced = (x, k, kind) => isManualItem(x) ? !NO_SYNC_ALWAYS.has(k) : !NO_SYNC[kind].has(k);
+  function syncView() {
+    const strip = kind => x => { const o = {}; for (const k of Object.keys(x)) if (synced(x, k, kind) && x[k] !== undefined) o[k] = x[k]; return o; };
+    const eps = {};
+    for (const s of lib.shows) if (isManualItem(s) && EPS[String(s.id)]?.length) eps[String(s.id)] = EPS[String(s.id)];
+    return JSON.parse(JSON.stringify({ movies: lib.movies.map(strip('m')), shows: lib.shows.map(strip('s')), lists: lib.lists, eps }));
+  }
+  /** applica la libreria unita; restituisce quanti titoli sono arrivati nuovi */
+  async function applySync(v) {
+    for (const [id, list] of Object.entries(v.eps || {})) if (JSON.stringify(EPS[id] || null) !== JSON.stringify(list)) await storeEps(id, list);
+    let added = 0;
+    const fit = (cur, arr, kind) => arr.map(sx => {
+      const x = cur.get(String(sx.id));
+      if (!x) { added++; return JSON.parse(JSON.stringify(sx)); }
+      for (const k of Object.keys(x)) if (synced(sx, k, kind) && !(k in sx)) delete x[k];
+      return Object.assign(x, JSON.parse(JSON.stringify(sx)));
+    });
+    commit('', L => {
+      L.movies = fit(new Map(L.movies.map(m => [String(m.id), m])), v.movies, 'm');
+      L.shows = fit(new Map(L.shows.map(s => [String(s.id), s])), v.shows, 's');
+      L.lists = JSON.parse(JSON.stringify(v.lists || []));
+      migrate();
+    }, { undo: false, silent: true });
+    undoStack.length = 0; // gli «Annulla» di prima non valgono più
+    return added;
   }
 
   /* ---------------------------------------------------------- backup */
   /** con withEpisodes il backup contiene anche gli elenchi degli episodi (utile per passare al telefono) */
   const exportObj = (withEpisodes = false) => ({
     app: 'cineteca', version: 1, exportedAt: nowIso(), library: lib,
-    ...(API.hasKey() ? { settings: { tmdbKey: API.getKey() } } : {}),
+    ...(API.hasKey() || window.Sync?.exportCfg() ? { settings: { ...(API.hasKey() ? { tmdbKey: API.getKey() } : {}), ...(window.Sync?.exportCfg() ? { sync: window.Sync.exportCfg() } : {}) } } : {}),
     ...(withEpisodes ? { episodes: Object.fromEntries(lib.shows.filter(s => EPS[String(s.id)]).map(s => [String(s.id), EPS[String(s.id)]])) } : {}),
   });
   const exportText = (withEpisodes = false) => JSON.stringify(exportObj(withEpisodes));
@@ -813,6 +866,7 @@ const Store = (() => {
     if (!L || !Array.isArray(L.movies) || !Array.isArray(L.shows)) throw new Error('Il file non sembra un backup della Cineteca');
     await snapshot('import');
     if (obj.settings?.tmdbKey && !API.hasKey()) API.setKey(obj.settings.tmdbKey);
+    if (window.Sync) { if (obj.settings?.sync && !Sync.cfg) await Sync.adopt(obj.settings.sync); else await Sync.forgetBase(); }
     if (obj.episodes && typeof obj.episodes === 'object') {
       Object.assign(EPS, obj.episodes);
       await DB.setMany(Object.entries(obj.episodes).map(([id, e]) => ['eps:' + id, e]));
@@ -821,6 +875,7 @@ const Store = (() => {
   }
   async function resetAll() {
     await snapshot('reset');
+    await window.Sync?.disconnect(); // così l'archivio sincronizzato (e l'altro dispositivo) restano com'erano
     clearTimeout(saveT);
     const ks = await DB.keys();
     for (const k of ks) if (k === 'library' || String(k).startsWith('eps:')) await DB.del(k);
@@ -828,9 +883,10 @@ const Store = (() => {
 
   return {
     load, on, onSave, flush, pending, commit, undoLast, get saveState() { return saveState; }, rev: () => rev,
+    get ready() { return !!lib; }, get updatedAt() { return lib?.updatedAt; }, syncView, applySync,
     movies, shows, lists, movie, show, eps, info, lastView, firstView, linkLibrary, linkStatus, upgradeMeta,
     addMovie, setMovieStatus, addViewing, removeViewing, removeMovie, relinkMovie, refreshMovies, refreshMovie,
-    setRating, toggleFav, setNotes,
+    setRating, setEpRating, toggleFav, setNotes,
     addShow, toggleEp, markNext, markSeason, markUpTo, markAll, manualExtra, setArchived, removeShow, relinkShow, refreshShow, refreshStale,
     createList, createListWith, renameList, deleteList, toggleInList, listsOf, resolveRef,
     exportObj, exportText, importData, resetAll,
